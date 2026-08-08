@@ -1,0 +1,104 @@
+[
+  {
+    "name": "ZW97 left ON from MQTT",
+    "enabled": true,
+    "trigger": {
+      "protocol": "mqtt",
+      "device": "mqtt:home/lab/plug/left/set",
+      "path": "payload.state",
+      "operator": "==",
+      "value": "ON"
+    },
+    "actions": [
+      {
+        "protocol": "zwave",
+        "device": "zwave:4",
+        "valueId": { "commandClass": 37, "endpoint": 1, "property": "targetValue" },
+        "value": true
+      }
+    ]
+  },
+  {
+    "name": "ZW97 left OFF from MQTT",
+    "enabled": true,
+    "trigger": {
+      "protocol": "mqtt",
+      "device": "mqtt:home/lab/plug/left/set",
+      "path": "payload.state",
+      "operator": "==",
+      "value": "OFF"
+    },
+    "actions": [
+      {
+        "protocol": "zwave",
+        "device": "zwave:4",
+        "valueId": { "commandClass": 37, "endpoint": 1, "property": "targetValue" },
+        "value": false
+      }
+    ]
+  },
+  {
+    "name": "ZW97 right ON from MQTT",
+    "enabled": true,
+    "trigger": {
+      "protocol": "mqtt",
+      "device": "mqtt:home/lab/plug/right/set",
+      "path": "payload.state",
+      "operator": "==",
+      "value": "ON"
+    },
+    "actions": [
+      {
+        "protocol": "zwave",
+        "device": "zwave:4",
+        "valueId": { "commandClass": 37, "endpoint": 2, "property": "targetValue" },
+        "value": true
+      }
+    ]
+  },
+  {
+    "name": "ZW97 right OFF from MQTT",
+    "enabled": true,
+    "trigger": {
+      "protocol": "mqtt",
+      "device": "mqtt:home/lab/plug/right/set",
+      "path": "payload.state",
+      "operator": "==",
+      "value": "OFF"
+    },
+    "actions": [
+      {
+        "protocol": "zwave",
+        "device": "zwave:4",
+        "valueId": { "commandClass": 37, "endpoint": 2, "property": "targetValue" },
+        "value": false
+      }
+    ]
+  },
+  {
+    "name": "ZW97 both OFF safety",
+    "enabled": true,
+    "trigger": {
+      "protocol": "mqtt",
+      "device": "mqtt:home/lab/plug/all/off",
+      "path": "payload.off",
+      "operator": "==",
+      "value": true
+    },
+    "actions": [
+      {
+        "protocol": "zwave",
+        "device": "zwave:4",
+        "valueId": { "commandClass": 37, "endpoint": 1, "property": "targetValue" },
+        "value": false
+      },
+      {
+        "protocol": "zwave",
+        "device": "zwave:4",
+        "valueId": { "commandClass": 37, "endpoint": 2, "property": "targetValue" },
+        "value": false
+      }
+    ]
+  }
+]
+

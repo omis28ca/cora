@@ -1,0 +1,108 @@
+﻿[
+    {
+        "trigger":  {
+                        "operator":  "==",
+                        "protocol":  "mqtt",
+                        "path":  "payload.occupied",
+                        "value":  true,
+                        "device":  "mqtt:home/lab/motion"
+                    },
+        "name":  "Motion -\u003e hallway light ON",
+        "actions":  [
+                        {
+                            "protocol":  "mqtt",
+                            "payload":  {
+                                            "state":  "ON"
+                                        },
+                            "topic":  "home/lab/light/hallway/set"
+                        }
+                    ],
+        "enabled":  true
+    },
+    {
+        "trigger":  {
+                        "operator":  "==",
+                        "protocol":  "mqtt",
+                        "path":  "payload.occupied",
+                        "value":  false,
+                        "device":  "mqtt:home/lab/motion"
+                    },
+        "name":  "No motion -\u003e hallway light OFF",
+        "actions":  [
+                        {
+                            "protocol":  "mqtt",
+                            "payload":  {
+                                            "state":  "OFF"
+                                        },
+                            "topic":  "home/lab/light/hallway/set"
+                        }
+                    ],
+        "enabled":  true
+    },
+    {
+        "trigger":  {
+                        "operator":  "\u003e",
+                        "protocol":  "mqtt",
+                        "path":  "payload.temperature",
+                        "value":  28,
+                        "device":  "mqtt:home/lab/temp"
+                    },
+        "name":  "High temperature alert",
+        "actions":  [
+                        {
+                            "protocol":  "mqtt",
+                            "payload":  {
+                                            "threshold":  28,
+                                            "source":  "cora",
+                                            "type":  "temperature_high"
+                                        },
+                            "topic":  "home/lab/alerts"
+                        }
+                    ],
+        "enabled":  true
+    },
+    {
+        "trigger":  {
+                        "operator":  "\u003c",
+                        "protocol":  "mqtt",
+                        "path":  "payload.battery",
+                        "value":  20,
+                        "device":  "mqtt:home/lab/sensor/battery"
+                    },
+        "name":  "Low battery alert",
+        "actions":  [
+                        {
+                            "protocol":  "mqtt",
+                            "payload":  {
+                                            "threshold":  20,
+                                            "source":  "cora",
+                                            "type":  "battery_low"
+                                        },
+                            "topic":  "home/lab/alerts"
+                        }
+                    ],
+        "enabled":  true
+    },
+    {
+        "trigger":  {
+                        "operator":  "==",
+                        "protocol":  "mqtt",
+                        "path":  "payload.open",
+                        "value":  true,
+                        "device":  "mqtt:home/lab/door/front"
+                    },
+        "name":  "Door opened -\u003e notify",
+        "actions":  [
+                        {
+                            "protocol":  "mqtt",
+                            "payload":  {
+                                            "source":  "cora",
+                                            "zone":  "front",
+                                            "type":  "door_open"
+                                        },
+                            "topic":  "home/lab/alerts"
+                        }
+                    ],
+        "enabled":  true
+    }
+]

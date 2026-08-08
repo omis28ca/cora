@@ -1,0 +1,35 @@
+import { createRouter, createWebHistory } from "vue-router";
+
+const routes = [
+  {
+    path: "/",
+    name: "dashboard",
+    component: () => import("../views/DashboardView.vue"),
+    meta: { title: "Dashboard" },
+  },
+  {
+    path: "/devices",
+    name: "devices",
+    component: () => import("../views/DevicesView.vue"),
+    meta: { title: "Devices" },
+  },
+  {
+    path: "/rules",
+    name: "rules",
+    component: () => import("../views/RulesView.vue"),
+    meta: { title: "Rules" },
+  },
+  {
+    path: "/events",
+    name: "events",
+    component: () => import("../views/EventsView.vue"),
+    meta: { title: "Events" },
+  },
+];
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes,
+});
+
+export default router;

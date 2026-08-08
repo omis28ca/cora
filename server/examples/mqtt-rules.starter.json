@@ -1,0 +1,109 @@
+[
+  {
+    "name": "Motion -> hallway light ON",
+    "enabled": true,
+    "trigger": {
+      "protocol": "mqtt",
+      "device": "mqtt:home/lab/motion",
+      "path": "payload.occupied",
+      "operator": "==",
+      "value": true
+    },
+    "actions": [
+      {
+        "protocol": "mqtt",
+        "topic": "home/lab/light/hallway/set",
+        "payload": {
+          "state": "ON"
+        }
+      }
+    ]
+  },
+  {
+    "name": "No motion -> hallway light OFF",
+    "enabled": true,
+    "trigger": {
+      "protocol": "mqtt",
+      "device": "mqtt:home/lab/motion",
+      "path": "payload.occupied",
+      "operator": "==",
+      "value": false
+    },
+    "actions": [
+      {
+        "protocol": "mqtt",
+        "topic": "home/lab/light/hallway/set",
+        "payload": {
+          "state": "OFF"
+        }
+      }
+    ]
+  },
+  {
+    "name": "High temperature alert",
+    "enabled": true,
+    "trigger": {
+      "protocol": "mqtt",
+      "device": "mqtt:home/lab/temp",
+      "path": "payload.temperature",
+      "operator": ">",
+      "value": 28
+    },
+    "actions": [
+      {
+        "protocol": "mqtt",
+        "topic": "home/lab/alerts",
+        "payload": {
+          "type": "temperature_high",
+          "threshold": 28,
+          "source": "cora"
+        }
+      }
+    ]
+  },
+  {
+    "name": "Low battery alert",
+    "enabled": true,
+    "trigger": {
+      "protocol": "mqtt",
+      "device": "mqtt:home/lab/sensor/battery",
+      "path": "payload.battery",
+      "operator": "<",
+      "value": 20
+    },
+    "actions": [
+      {
+        "protocol": "mqtt",
+        "topic": "home/lab/alerts",
+        "payload": {
+          "type": "battery_low",
+          "threshold": 20,
+          "source": "cora"
+        }
+      }
+    ]
+  },
+  {
+    "name": "Door opened -> notify",
+    "enabled": true,
+    "trigger": {
+      "protocol": "mqtt",
+      "device": "mqtt:home/lab/door/front",
+      "path": "payload.open",
+      "operator": "==",
+      "value": true
+    },
+    "actions": [
+      {
+        "protocol": "mqtt",
+        "topic": "home/lab/alerts",
+        "payload": {
+          "type": "door_open",
+          "zone": "front",
+          "source": "cora"
+        }
+      }
+    ]
+  }
+]
+

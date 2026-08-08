@@ -1,0 +1,20 @@
+# Dependencies
+**/node_modules/
+
+# Frontend build output
+frontend/dist/
+
+# Local environment files
+.env
+**/.env
+!**/.env.example
+
+# Direct radio state and generated security keys
+server/data/
+server/src/data/*.tmp
+
+# Logs and editor/OS files
+*.log
+.DS_Store
+Thumbs.db
+

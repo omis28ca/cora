@@ -1,0 +1,59 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    container_name: cora
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4000:4000"
+    devices:
+      # Prefer stable /dev/serial/by-id paths by setting ZIGBEE_DEVICE and ZWAVE_DEVICE
+      # in a root .env file before running Compose.
+      - "${ZIGBEE_DEVICE:-/dev/ttyACM0}:/dev/zigbee"
+      - "${ZWAVE_DEVICE:-/dev/ttyACM1}:/dev/zwave"
+    environment:
+      PORT: 4000
+      HOST: 0.0.0.0
+      API_TOKEN: ${API_TOKEN:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:4000,http://127.0.0.1:4000}
+      DATA_DIR: /app/data
+      DB_ENABLED: ${DB_ENABLED:-true}
+      DB_PATH: ${DB_PATH:-/app/data/cora.db}
+      DB_EVENTS_ENABLED: ${DB_EVENTS_ENABLED:-true}
+      DB_MAX_EVENTS: ${DB_MAX_EVENTS:-10000}
+      DB_MIGRATE_RULES: ${DB_MIGRATE_RULES:-true}
+      ZIGBEE_ENABLED: ${ZIGBEE_ENABLED:-true}
+      ZIGBEE_ADAPTER_PATH: /dev/zigbee
+      ZIGBEE_ADAPTER_TYPE: ember
+      ZIGBEE_BAUD_RATE: 115200
+      ZIGBEE_CHANNEL: ${ZIGBEE_CHANNEL:-15}
+      ZWAVE_ADAPTER_PATH: /dev/zwave
+      ZWAVE_ENABLED: ${ZWAVE_ENABLED:-true}
+      ZWAVE_RF_REGION: ${ZWAVE_RF_REGION:-}
+      ZWAVE_PREFER_LONG_RANGE: ${ZWAVE_PREFER_LONG_RANGE:-false}
+      MQTT_ENABLED: ${MQTT_ENABLED:-false}
+      MQTT_URL: ${MQTT_URL:-mqtt://host.docker.internal:1883}
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-}
+      MQTT_SUBSCRIPTIONS: ${MQTT_SUBSCRIPTIONS:-}
+      MATTER_ENABLED: ${MATTER_ENABLED:-false}
+      MATTER_MODE: ${MATTER_MODE:-sdk}
+      MATTER_BRIDGE: ${MATTER_BRIDGE:-local}
+      MATTER_STORAGE_ID: ${MATTER_STORAGE_ID:-cora-matter-controller}
+      MATTER_REFRESH_INTERVAL_SECONDS: ${MATTER_REFRESH_INTERVAL_SECONDS:-30}
+      BLE_ENABLED: ${BLE_ENABLED:-false}
+      BLE_ADAPTER: ${BLE_ADAPTER:-default}
+      BLE_SCAN_MODE: ${BLE_SCAN_MODE:-passive}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - cora-data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4000/api/ready').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  cora-data:

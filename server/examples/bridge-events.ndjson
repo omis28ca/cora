@@ -1,0 +1,4 @@
+{"protocol":"matter","deviceId":"lamp-1","state":{"on":true},"metadata":{"source":"example"}}
+{"protocol":"matter","deviceId":"sensor-1","state":{"temperature":22.4},"metadata":{"source":"example"}}
+{"protocol":"ble","device":"ble:tag-1","state":{"battery":91,"rssi":-63},"metadata":{"source":"example"}}
+

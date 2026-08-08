@@ -1,0 +1,19 @@
+{
+  "motionTopic": "home/lab/motion",
+  "temperatureTopic": "home/lab/temp",
+  "batteryTopic": "home/lab/sensor/battery",
+  "doorTopic": "home/lab/door/front",
+  "lightSetTopic": "home/lab/light/hallway/set",
+  "alertTopic": "home/lab/alerts",
+  "paths": {
+    "motion": "payload.occupied",
+    "temperature": "payload.temperature",
+    "battery": "payload.battery",
+    "door": "payload.open"
+  },
+  "thresholds": {
+    "highTemperature": 28,
+    "lowBattery": 20
+  }
+}
+

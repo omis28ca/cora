@@ -1,0 +1,35 @@
+{
+  "name": "cora-server",
+  "version": "1.0.0",
+  "description": "Single-process smart-home server using zigbee-herdsman and zwave-js directly.",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "test": "node --test",
+    "check": "node --check src/index.js",
+    "bridge:ingest": "node scripts/bridge-ingest.mjs",
+    "cleanup:virtual": "powershell -ExecutionPolicy Bypass -File scripts/cleanup-virtual-devices.ps1"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@matter/main": "^0.17.9",
+    "@matter/nodejs": "^0.17.9",
+    "better-sqlite3": "^11.7.0",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "mqtt": "^5.10.3",
+    "ws": "^8.18.0",
+    "zigbee-herdsman": "^10.7.0",
+    "zigbee-herdsman-converters": "^26.88.0",
+    "zwave-js": "^15.26.0"
+  },
+  "allowScripts": {
+    "@serialport/bindings-cpp@13.0.1": true,
+    "@serialport/bindings-cpp@13.0.0": true,
+    "better-sqlite3@11.10.0": true
+  }
+}
