@@ -70,7 +70,7 @@ export function createApp(config) {
     });
   } else {
     app.get("/", (req, res) =>
-      res.status(503).json({ error: "Frontend is not built. Run npm run build in frontend/." })
+      res.status(503).json({ error: "Frontend is not built. Run npm run build in server/." })
     );
   }
 

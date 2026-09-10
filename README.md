@@ -41,24 +41,23 @@ Get-CimInstance Win32_SerialPort | Select-Object DeviceID, Name
 
 ## Windows quick start
 
-Build the frontend once; it does not need a separate production process:
-
-```powershell
-Set-Location C:\Users\omar\src\cora\frontend
-npm ci
-npm run build
-```
-
-Configure and start the server:
+Install, build, and start the application from the server directory:
 
 ```powershell
 Set-Location C:\Users\omar\src\cora\server
 Copy-Item .env.example .env
 npm ci
+npm run build
 npm start
 ```
 
 Open <http://localhost:4000>.
+
+`npm run build` installs the frontend build dependencies and compiles the Vue dashboard
+into `server/public`. The backend serves that directory together with the API and
+WebSocket endpoint on port 4000. Rebuild after changing frontend source files.
+The built server can run without the `frontend` directory or a Vite process;
+include `server/public` when deploying it. `FRONTEND_DIST` can override the asset directory.
 
 For frontend development, `npm run dev` in `frontend` runs Vite on <http://localhost:5173> and proxies `/api` and `/ws` to port 4000.
 
@@ -68,7 +67,7 @@ Frontend (`frontend/package.json`):
 
 ```text
 npm run dev      # Vite dev server (5173)
-npm run build    # production build to frontend/dist
+npm run build    # production build to server/public
 npm run preview  # preview built frontend
 ```
 
@@ -76,6 +75,7 @@ Server (`server/package.json`):
 
 ```text
 npm start        # run server once
+npm run build    # install frontend dependencies and build dashboard into public/
 npm run dev      # run with Node watch mode
 npm test         # node --test
 npm run check    # syntax check entrypoint

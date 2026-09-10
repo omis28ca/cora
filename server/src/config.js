@@ -1,6 +1,7 @@
 import { randomBytes } from "crypto";
 import { mkdir, readFile, rename, writeFile } from "fs/promises";
 import path from "path";
+import { fileURLToPath } from "node:url";
 
 const HEX_16_BYTES = /^[0-9a-f]{32}$/i;
 const HEX_8_BYTES = /^[0-9a-f]{16}$/i;
@@ -127,7 +128,7 @@ export async function loadConfig(env = process.env) {
       .split(",")
       .map((origin) => origin.trim())
       .filter(Boolean),
-    frontendDist: path.resolve(env.FRONTEND_DIST || path.join(process.cwd(), "..", "frontend", "dist")),
+    frontendDist: path.resolve(env.FRONTEND_DIST || fileURLToPath(new URL("../public", import.meta.url))),
     dataDir,
     rulesPath: path.resolve(env.RULES_PATH || path.join(dataDir, "rules.json")),
     secretsPath,

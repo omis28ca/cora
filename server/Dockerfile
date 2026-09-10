@@ -17,6 +17,6 @@ ENV NODE_ENV=production \
 	DATA_DIR=/app/data
 COPY --from=server-dependencies /build/server/node_modules ./node_modules
 COPY server/ ./
-COPY --from=frontend-build /build/frontend/dist ./public
+COPY --from=frontend-build /build/server/public ./public
 EXPOSE 4000
 CMD ["node", "src/index.js"]
