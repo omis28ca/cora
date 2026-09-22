@@ -5,7 +5,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { InterviewStage, NodeStatus } from "zwave-js";
+import { InterviewStage, NodeStatus, SetValueStatus, ZWaveErrorCodes } from "zwave-js";
 
 import { loadConfig } from "../src/config.js";
 import {
@@ -242,6 +242,121 @@ test("Z-Wave adapter hydrates values and awaits native setValue", async () => {
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("Z-Wave command failures become actionable HTTP errors", async () => {
+  const valueId = {
+    commandClass: 37,
+    commandClassName: "Binary Switch",
+    endpoint: 0,
+    property: "targetValue",
+    propertyName: "Target value",
+  };
+
+  async function withAdapter(behaviour, assertions) {
+    class FakeNode {
+      constructor() {
+        this.id = 7;
+        this.name = "Porch switch";
+        this.status = behaviour.status ?? NodeStatus.Alive;
+        this.interviewStage = InterviewStage.Complete;
+        this.ready = true;
+        this.lastSeen = new Date();
+        this.deviceConfig = { manufacturer: "Test", label: "Switch" };
+      }
+      getDefinedValueIDs() { return [valueId]; }
+      getValueMetadata() { return { type: "boolean", readable: true, writeable: true, label: "Switch" }; }
+      getValue() { return false; }
+      async setValue() { return behaviour.setValue(); }
+    }
+    class FakeController extends EventEmitter {
+      constructor(node) {
+        super();
+        this.nodes = new Map([[node.id, node]]);
+        this.homeId = 321;
+        this.ownNodeId = 1;
+        this.inclusionState = 0;
+      }
+    }
+    class FakeDriver extends EventEmitter {
+      constructor() {
+        super();
+        this.node = new FakeNode();
+        this.controller = new FakeController(this.node);
+      }
+      async start() { queueMicrotask(() => this.emit("driver ready")); }
+      async destroy() {}
+    }
+
+    const directory = await mkdtemp(path.join(os.tmpdir(), "cora-zwave-err-"));
+    try {
+      const adapter = new ZWaveAdapter(
+        {
+          enabled: true,
+          port: "mock",
+          cacheDir: directory,
+          backupPath: path.join(directory, "backup.nvm"),
+          rfRegion: "",
+          preferLongRange: false,
+          securityKeys: {},
+          securityKeysLongRange: {},
+        },
+        { DriverClass: FakeDriver }
+      );
+      await adapter.start();
+      const failure = await adapter.sendCommand(behaviour.deviceId || "zwave:7", valueId, behaviour.value ?? true).then(
+        () => null,
+        (error) => error
+      );
+      assert.ok(failure, "sendCommand is expected to reject");
+      assertions(failure);
+      await adapter.stop();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  // ZW0204: the node never acknowledged the command.
+  await withAdapter(
+    {
+      setValue() {
+        const error = new Error("The node did not acknowledge the command (ZW0204)");
+        error.name = "ZWaveError";
+        error.code = ZWaveErrorCodes.Controller_CallbackNOK;
+        return Promise.reject(error);
+      },
+    },
+    (error) => {
+      assert.equal(error.status, 502);
+      assert.equal(error.code, "ZW0204");
+      assert.match(error.message, /did not acknowledge/i);
+      assert.match(error.hint, /powered and in range/i);
+    }
+  );
+
+  // The driver accepted the call but reported a non-success result.
+  await withAdapter(
+    { value: 999, setValue: () => Promise.resolve({ status: SetValueStatus.InvalidValue }) },
+    (error) => {
+      assert.equal(error.status, 400);
+      assert.match(error.message, /out of range/i);
+    }
+  );
+
+  // Dead nodes fail fast instead of stalling the send queue.
+  await withAdapter(
+    { status: NodeStatus.Dead, setValue: () => Promise.resolve({ status: SetValueStatus.Success }) },
+    (error) => {
+      assert.equal(error.status, 502);
+      assert.equal(error.code, "ZW_NODE_DEAD");
+    }
+  );
+
+  // Unknown nodes are a 404, not a 500.
+  await withAdapter(
+    { deviceId: "zwave:99", setValue: () => Promise.resolve({ status: SetValueStatus.Success }) },
+    (error) => assert.equal(error.status, 404)
+  );
 });
 
 test("rules await actions and changed compares previous values", async () => {

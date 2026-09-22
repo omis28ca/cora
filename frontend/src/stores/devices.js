@@ -94,7 +94,9 @@ export const useDevicesStore = defineStore("devices", {
         });
         const data = response.status === 204 ? null : await response.json().catch(() => null);
         if (!response.ok) {
-          throw new Error(data?.error || `Request failed (${response.status})`);
+          const message = data?.error || `Request failed (${response.status})`;
+          // The server adds an actionable hint for radio/device failures.
+          throw new Error(data?.hint ? `${message} — ${data.hint}` : message);
         }
         return data;
       } catch (error) {

@@ -1,11 +1,17 @@
 <script setup>
-import { onMounted } from "vue";
+import { computed, onMounted } from "vue";
+import { useRoute } from "vue-router";
 import NavBar from "../components/NavBar.vue";
 import AsideMenu from "../components/AsideMenu.vue";
 import NoticeStack from "../components/NoticeStack.vue";
 import { useDevicesStore } from "../stores/devices.js";
 
 const devices = useDevicesStore();
+const route = useRoute();
+
+// Immersive routes (the wall-panel Home screen) hide the nav chrome and
+// hand the whole viewport to the view.
+const immersive = computed(() => Boolean(route.meta?.immersive));
 
 onMounted(() => {
   devices.fetchAll().catch(() => {});
@@ -14,12 +20,12 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="min-h-screen flex flex-col">
+  <div class="flex flex-col" :class="immersive ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'">
     <NoticeStack />
-    <NavBar />
+    <NavBar v-if="!immersive" />
     <div class="flex flex-1 min-h-0">
-      <AsideMenu />
-      <main class="flex-1 p-6 overflow-y-auto">
+      <AsideMenu v-if="!immersive" />
+      <main class="flex-1 min-h-0" :class="immersive ? 'overflow-hidden' : 'p-6 overflow-y-auto'">
         <slot />
       </main>
     </div>

@@ -10,6 +10,8 @@ import {
   InterviewStage,
   NodeStatus,
   RFRegion,
+  SetValueStatus,
+  ZWaveErrorCodes,
 } from "zwave-js";
 import {
   removeDevice,
@@ -19,6 +21,7 @@ import {
   updateZwaveValue,
   upsertDevice,
 } from "../devices/store.js";
+import { DeviceCommandError, HttpError } from "../utils/errors.js";
 import { toJsonSafe } from "../utils/json.js";
 
 function enumLabel(enumeration, value) {
@@ -31,6 +34,60 @@ function nodeIdFromDeviceId(deviceId) {
   if (!Number.isInteger(nodeId) || nodeId < 1) throw new TypeError(`Invalid Z-Wave node ID: ${deviceId}`);
   return nodeId;
 }
+
+const UNREACHABLE_HINT =
+  "Check that the device is powered and in range, then use Rebuild routes or re-interview it.";
+
+// ZWaveError codes that mean "the command never made it to the device".
+// Everything else keeps bubbling up as an unexpected failure.
+const DELIVERY_FAILURES = new Map([
+  [ZWaveErrorCodes.Controller_Timeout, { status: 504, message: "The controller timed out while sending the command" }],
+  [ZWaveErrorCodes.Controller_NodeTimeout, { status: 504, message: "The device did not respond in time" }],
+  [ZWaveErrorCodes.Controller_MessageDropped, { status: 502, message: "The controller dropped the command" }],
+  [ZWaveErrorCodes.Controller_ResponseNOK, { status: 502, message: "The controller rejected the command" }],
+  [ZWaveErrorCodes.Controller_CallbackNOK, { status: 502, message: "The device did not acknowledge the command" }],
+  [
+    ZWaveErrorCodes.Controller_Jammed,
+    { status: 503, message: "The Z-Wave radio is jammed by interference", hint: "Retry once the mesh is quiet again." },
+  ],
+  [ZWaveErrorCodes.Controller_MessageExpired, { status: 504, message: "The command expired before it was delivered" }],
+  [ZWaveErrorCodes.Controller_CommandError, { status: 502, message: "The device reported a command error" }],
+  [ZWaveErrorCodes.Controller_NodeRemoved, { status: 410, message: "The device was removed from the network" }],
+  [ZWaveErrorCodes.Controller_NodeNotFound, { status: 404, message: "The device is no longer part of the network" }],
+  [ZWaveErrorCodes.Controller_EndpointNotFound, { status: 404, message: "That endpoint does not exist on the device" }],
+  [
+    ZWaveErrorCodes.Controller_NotSupported,
+    { status: 400, message: "The device does not support that command", hint: null },
+  ],
+]);
+
+// Non-success results from node.setValue(): the driver accepted the call but
+// the value was never applied.
+const SET_VALUE_FAILURES = new Map([
+  [SetValueStatus.NoDeviceSupport, { status: 400, message: "The device does not support that value", hint: null }],
+  [SetValueStatus.NotImplemented, { status: 400, message: "That command class is not implemented", hint: null }],
+  [SetValueStatus.InvalidValue, { status: 400, message: "The value is out of range for this device", hint: null }],
+  [SetValueStatus.EndpointNotFound, { status: 404, message: "That endpoint does not exist on the device", hint: null }],
+  [SetValueStatus.Fail, { status: 502, message: "The device refused the value" }],
+]);
+
+function isZWaveError(error) {
+  return Boolean(error) && (error.name === "ZWaveError" || Number.isInteger(error.code));
+}
+
+/** Translate driver/device failures into actionable HTTP errors. */
+export function toZwaveCommandError(error, nodeId) {
+  if (!isZWaveError(error)) return error;
+  const mapped = DELIVERY_FAILURES.get(error.code);
+  if (!mapped) return error;
+  return new DeviceCommandError(`Z-Wave node ${nodeId}: ${mapped.message}`, {
+    status: mapped.status,
+    code: `ZW${String(error.code).padStart(4, "0")}`,
+    hint: mapped.hint === null ? undefined : mapped.hint || UNREACHABLE_HINT,
+    cause: error,
+  });
+}
+
 
 export class ZWaveAdapter {
   constructor(config, dependencies = {}) {
@@ -294,7 +351,10 @@ export class ZWaveAdapter {
 
   assertControllerIdle() {
     if (this.activeControllerOperation) {
-      throw new Error(`Z-Wave controller is busy with ${this.activeControllerOperation}`);
+      throw new HttpError(`Z-Wave controller is busy with ${this.activeControllerOperation}`, {
+        status: 409,
+        code: "ZW_CONTROLLER_BUSY",
+      });
     }
   }
 
@@ -346,14 +406,14 @@ export class ZWaveAdapter {
   }
 
   get controller() {
-    if (!this.driver) throw new Error("Z-Wave controller is not ready");
+    if (!this.driver) throw new HttpError("Z-Wave controller is not ready", { status: 503, code: "ZW_NOT_READY" });
     return this.driver.controller;
   }
 
   getNode(deviceId) {
     const nodeId = nodeIdFromDeviceId(deviceId);
     const node = this.controller.nodes.get(nodeId);
-    if (!node) throw new Error(`Unknown Z-Wave node: ${nodeId}`);
+    if (!node) throw new HttpError(`Unknown Z-Wave node: ${nodeId}`, { status: 404 });
     return node;
   }
 
@@ -371,9 +431,37 @@ export class ZWaveAdapter {
       throw new TypeError("valueId.commandClass and valueId.property are required");
     }
     const metadata = node.getValueMetadata(normalized);
-    if (!metadata.writeable) throw new Error("This Z-Wave value is read-only");
-    const result = await node.setValue(normalized, value, options);
-    return { accepted: true, result: toJsonSafe(result) };
+    if (!metadata.writeable) throw new HttpError("This Z-Wave value is read-only", { status: 400 });
+
+    // Fail fast on nodes the driver already knows are unreachable; retrying
+    // them only stalls the send queue.
+    if (node.status === NodeStatus.Dead) {
+      throw new DeviceCommandError(`Z-Wave node ${node.id} is marked dead and cannot be reached`, {
+        status: 502,
+        code: "ZW_NODE_DEAD",
+        hint: UNREACHABLE_HINT,
+      });
+    }
+
+    let result;
+    try {
+      result = await node.setValue(normalized, value, options);
+    } catch (error) {
+      throw toZwaveCommandError(error, node.id);
+    }
+
+    // zwave-js >= 12 reports non-throwing failures through the result status.
+    const status = typeof result === "object" && result ? result.status : undefined;
+    const failure = status != null ? SET_VALUE_FAILURES.get(status) : undefined;
+    if (failure) {
+      throw new DeviceCommandError(`Z-Wave node ${node.id}: ${failure.message}`, {
+        status: failure.status,
+        code: `ZW_SET_${enumLabel(SetValueStatus, status).toUpperCase()}`,
+        hint: failure.hint === null ? undefined : failure.hint || UNREACHABLE_HINT,
+      });
+    }
+
+    return { accepted: true, queued: status === SetValueStatus.Working, result: toJsonSafe(result) };
   }
 
   async beginInclusion() {

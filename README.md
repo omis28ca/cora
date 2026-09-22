@@ -172,6 +172,18 @@ ALLOWED_ORIGINS=https://cora.example.internal
 
 Do not expose port 4000 directly to the Internet. Terminate HTTPS at an authenticated reverse proxy and keep destructive controller routes behind that protection.
 
+## Web interface
+
+| Page | Path | Purpose |
+| --- | --- | --- |
+| Home | `/` | Wall-panel landing page: devices are auto-grouped into categories (Pool & Spa, Lights, Climate, Outlets, Fan, TVs, Solar, Locks, Sensors) that orbit a central control hub for the selected category. Rendered full-screen — the top bar and side menu are hidden (route meta `immersive`), so it suits a 7" touch panel; the other pages stay reachable from the launcher button beside the clock. |
+| Dashboard | `/dashboard` | Customisable widget/area layout persisted through `/api/dashboard-layouts`. |
+| Devices | `/devices` | Pairing, interviews, raw protocol state, and low-level commands. |
+| Rules | `/rules` | Rule authoring. |
+| Events | `/events` | Recent bridge/radio events. |
+
+The Home page derives its categories from device names and reported capabilities, so no extra configuration is required. Selecting a category opens the hub, which exposes the common controls for that device: power, dimming (Zigbee `brightness`, Z-Wave Multilevel Switch) and temperature setpoints (Zigbee `occupied_heating_setpoint`, Z-Wave Thermostat Setpoint). All values update live over the existing WebSocket feed.
+
 ## Pairing and administration
 
 Open **Devices** in the Cora dashboard.
@@ -387,7 +399,19 @@ The published port is bound to host loopback (`127.0.0.1:4000`) by default. The 
 
 - Protocol startup is independent (`Promise.allSettled`): one radio can fail while the server and other radio continue running.
 - Zigbee and Z-Wave adapters attempt automatic reconnect with exponential backoff after disconnect/error.
-- Z-Wave controller operations are serialized; concurrent include/exclude/backup/restore/rebuild operations are rejected while one is active.
+- Z-Wave controller operations are serialized; concurrent include/exclude/backup/restore/rebuild operations are rejected while one is active (HTTP 409).
+- Device command failures are reported as HTTP errors with a `code` and `hint` instead of a generic 500, and are logged as a single warning line. Z-Wave examples:
+
+  | Condition | Status | `code` |
+  | --- | --- | --- |
+  | Node did not acknowledge / controller dropped or rejected the frame | 502 | `ZW0202`, `ZW0203`, `ZW0204`, `ZW0216` |
+  | Controller or node timeout, expired message | 504 | `ZW0200`, `ZW0201`, `ZW0215` |
+  | Radio jammed by interference | 503 | `ZW0205` |
+  | Node already marked dead | 502 | `ZW_NODE_DEAD` |
+  | Value unsupported/out of range for the device | 400 | `ZW_SET_*` |
+  | Unknown node or endpoint | 404 | `ZW0211`, `ZW0212` |
+
+  `ZW0204` ("the node did not acknowledge the command") is a delivery failure, not a bug: the device is unpowered, out of range, or its routes are stale. Confirm power, then use **Rebuild routes** or re-interview the node from the Devices page.
 
 ## Verification
 

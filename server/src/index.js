@@ -12,6 +12,7 @@ import { configureProtocols, startProtocols, stopProtocols } from "./protocols/i
 import { startRulesEngine } from "./rules/engine.js";
 import { configureRulesPath, configureRulesRepository, readRulesFileForMigration } from "./rules/store.js";
 import { attachWebSocket } from "./ws/index.js";
+import { statusFor } from "./utils/errors.js";
 import devicesRouter from "./routes/devices.js";
 import controllersRouter from "./routes/controllers.js";
 import rulesRouter from "./routes/rules.js";
@@ -76,9 +77,19 @@ export function createApp(config) {
 
   app.use((error, req, res, next) => {
     if (res.headersSent) return next(error);
-    const status = error instanceof TypeError || error instanceof RangeError ? 400 : 500;
-    if (status === 500) console.error("[server] request failed:", error);
-    res.status(status).json({ error: error.message || "Internal server error" });
+    const status = statusFor(error);
+    if (status >= 500 && !error?.expose) {
+      // Unexpected server-side failure: keep the stack for diagnosis.
+      console.error("[server] request failed:", error);
+    } else if (status >= 500) {
+      // Known radio/device failure: a one-line warning is enough.
+      console.warn(`[server] ${req.method} ${req.originalUrl} -> ${status} ${error.code || ""} ${error.message}`.trim());
+    }
+    res.status(status).json({
+      error: error.message || "Internal server error",
+      ...(error?.code ? { code: error.code } : {}),
+      ...(error?.hint ? { hint: error.hint } : {}),
+    });
   });
   return app;
 }

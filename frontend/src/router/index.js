@@ -3,6 +3,13 @@ import { createRouter, createWebHistory } from "vue-router";
 const routes = [
   {
     path: "/",
+    name: "home",
+    component: () => import("../views/HomeView.vue"),
+    // Kiosk/wall-panel page: rendered edge-to-edge without the nav chrome.
+    meta: { title: "Home", immersive: true },
+  },
+  {
+    path: "/dashboard",
     name: "dashboard",
     component: () => import("../views/DashboardView.vue"),
     meta: { title: "Dashboard" },

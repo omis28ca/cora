@@ -1,5 +1,6 @@
 export default [
-  { to: "/", label: "Dashboard", icon: "🏠" },
+  { to: "/", label: "Home", icon: "🏠" },
+  { to: "/dashboard", label: "Dashboard", icon: "📊" },
   { to: "/devices", label: "Devices", icon: "💡" },
   { to: "/rules", label: "Rules", icon: "⚡" },
   { to: "/events", label: "Events", icon: "🕒" },
