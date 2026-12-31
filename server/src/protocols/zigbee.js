@@ -1,3 +1,5 @@
+import { locateRadio } from "./usb.js";
+import { initialAvailability, startZigbeeRecovery } from "./zigbee-recovery.js";
 import { mkdir } from "fs/promises";
 import path from "path";
 import { Controller, setLogger as setHerdsmanLogger } from "zigbee-herdsman";
@@ -5,6 +7,7 @@ import * as zhc from "zigbee-herdsman-converters";
 import {
   getDevice,
   makeDeviceId,
+  recordRecovery,
   reconcileDevices,
   removeDevice,
   setControllerState,
@@ -43,6 +46,7 @@ function exposeDTO(expose) {
 export class ZigbeeAdapter {
   constructor(config, dependencies = {}) {
     this.config = config;
+    this.listPorts = dependencies.listPorts;
     this.controllerFactory = dependencies.controllerFactory || ((options) => new Controller(options));
     this.converters = dependencies.converters || zhc;
     this.controller = null;
@@ -51,6 +55,7 @@ export class ZigbeeAdapter {
     this.restartTimer = null;
     this.restartDelay = 2000;
     this.interviewingDevices = new Set();
+    this.recovery = null;
   }
 
   async start() {
@@ -64,7 +69,8 @@ export class ZigbeeAdapter {
     setControllerState("zigbee", {
       status: "starting",
       operation: null,
-      port: this.config.port,
+      port: null,
+      error: null,
       adapter: this.config.adapter,
     });
     await Promise.all([
@@ -74,31 +80,34 @@ export class ZigbeeAdapter {
 
     setHerdsmanLogger(logger);
     this.converters.setLogger?.(logger);
-    const controller = this.controllerFactory({
-      network: {
-        panID: this.config.panId,
-        extendedPanID: [...this.config.extendedPanId],
-        channelList: [this.config.channel],
-        networkKey: [...this.config.networkKey],
-      },
-      serialPort: {
-        path: this.config.port,
-        adapter: this.config.adapter,
-        baudRate: this.config.baudRate,
-        rtscts: this.config.rtscts,
-      },
-      databasePath: this.config.databasePath,
-      databaseBackupPath: this.config.databaseBackupPath,
-      backupPath: this.config.coordinatorBackupPath,
-      adapter: {
-        disableLED: false,
-      },
-      acceptJoiningDeviceHandler: async () => true,
-    });
-    this.controller = controller;
-    this.attachControllerEvents(controller);
-
+    let controller;
     try {
+      const usb = await locateRadio(this.config, this.listPorts);
+      if (this.stopping) return;
+      setControllerState("zigbee", { port: usb.path });
+      controller = this.controllerFactory({
+        network: {
+          panID: this.config.panId,
+          extendedPanID: [...this.config.extendedPanId],
+          channelList: [this.config.channel],
+          networkKey: [...this.config.networkKey],
+        },
+        serialPort: {
+          path: usb.path,
+          adapter: this.config.adapter,
+          baudRate: this.config.baudRate,
+          rtscts: this.config.rtscts,
+        },
+        databasePath: this.config.databasePath,
+        databaseBackupPath: this.config.databaseBackupPath,
+        backupPath: this.config.coordinatorBackupPath,
+        adapter: {
+          disableLED: false,
+        },
+        acceptJoiningDeviceHandler: async () => true,
+      });
+      this.controller = controller;
+      this.attachControllerEvents(controller);
       const startResult = await controller.start();
       if (this.stopping || this.controller !== controller) {
         if (this.controller === controller) {
@@ -117,6 +126,8 @@ export class ZigbeeAdapter {
       reconcileDevices("zigbee", activeRadioIds);
       const network = await controller.getNetworkParameters();
       const coordinator = await controller.getCoordinatorVersion();
+      await usb.remember?.();
+      if (this.stopping || this.controller !== controller) return;
       this.restartDelay = 2000;
       setControllerState("zigbee", {
         status: "ready",
@@ -127,11 +138,20 @@ export class ZigbeeAdapter {
         coordinator,
         permitJoin: controller.getPermitJoin(),
       });
+      if (!this.restartTimer) {
+        this.recovery = startZigbeeRecovery(
+          controller,
+          () => controller.getPermitJoin() || this.interviewingDevices.size > 0,
+          device => this.interview(device.ieeeAddr, false),
+          this.config.retryOfflineDevices !== false
+        );
+      }
     } catch (error) {
       if (this.stopping) return;
-      if (this.controller === controller) this.controller = null;
+      if (controller && this.controller !== controller) return;
+      this.controller = null;
       try {
-        await controller.stop();
+        await controller?.stop();
       } catch {
         // The adapter may never have opened.
       }
@@ -168,6 +188,8 @@ export class ZigbeeAdapter {
   }
 
   scheduleRestart() {
+    this.recovery?.stop();
+    this.recovery = null;
     if (this.stopping || this.restartTimer || !this.config.enabled) return;
     const delay = this.restartDelay;
     this.restartDelay = Math.min(this.restartDelay * 2, 60000);
@@ -183,7 +205,7 @@ export class ZigbeeAdapter {
         }
       }
       try {
-        await this.start();
+        if (!this.stopping) await this.start();
       } catch (error) {
         console.error(`[zigbee] reconnect failed: ${error.message}`);
       }
@@ -212,8 +234,8 @@ export class ZigbeeAdapter {
       supported: Boolean(definition && !definition.generated),
       configured: Boolean(!definition?.configure || device.meta?.coraConfiguredVersion === definition.version),
       interviewStatus: String(device.interviewState || "unknown").toLowerCase(),
-      availability: "online",
-      lastSeen: device.lastSeen,
+      availability: this.config.retryOfflineDevices === false ? "online" : initialAvailability(device),
+      lastSeen: Math.max(device.lastSeen || 0, getDevice(makeDeviceId("zigbee", radioId))?.lastSeen || 0) || null,
       linkquality: device.linkquality,
       endpoints: device.endpoints.map((endpoint) => ({
         id: endpoint.ID,
@@ -426,7 +448,7 @@ export class ZigbeeAdapter {
     return { permitted: duration > 0, seconds: duration };
   }
 
-  interview(deviceId) {
+  interview(deviceId, ignoreCache = true) {
     if (!this.controller) throw new Error("Zigbee controller is not ready");
     const radioId = radioIdFromDeviceId(deviceId);
     const device = this.controller.getDeviceByIeeeAddr(radioId);
@@ -434,15 +456,20 @@ export class ZigbeeAdapter {
     if (this.interviewingDevices.has(radioId)) throw new Error(`Zigbee device ${radioId} is already being interviewed`);
     this.interviewingDevices.add(radioId);
     void (async () => {
+      const startedAt = Date.now();
+      let outcome = "error";
       try {
         await this.handleInterview(device, "started");
-        await device.interview(true);
+        await device.interview(ignoreCache);
         await this.handleInterview(device, "successful");
+        outcome = "responded";
       } catch (error) {
         await this.handleInterview(device, "failed").catch(() => {});
-        console.error(`[zigbee] manual interview failed for ${radioId}: ${error.message}`);
+        console.error(`[zigbee] interview failed for ${radioId}: ${error.message}`);
       } finally {
         this.interviewingDevices.delete(radioId);
+        recordRecovery("zigbee", makeDeviceId("zigbee", radioId), ignoreCache ? "manual" : "automatic",
+          "interview", outcome, startedAt);
       }
     })();
     return { accepted: true };
@@ -472,6 +499,8 @@ export class ZigbeeAdapter {
 
   async stop() {
     this.stopping = true;
+    this.recovery?.stop();
+    this.recovery = null;
     if (this.restartTimer) clearTimeout(this.restartTimer);
     this.restartTimer = null;
     this.interviewingDevices.clear();

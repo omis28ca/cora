@@ -1,12 +1,25 @@
 <script setup>
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useDevicesStore } from "../stores/devices.js";
 import CardBox from "../components/CardBox.vue";
+import DeviceRecovery from "../components/DeviceRecovery.vue";
+import RadioIdentity from "../components/RadioIdentity.vue";
+import { useRecovery } from "../composables/useRecovery.js";
 import BaseButton from "../components/BaseButton.vue";
 import AppNotice from "../components/AppNotice.vue";
 import { useNotice } from "../composables/useNotice.js";
 
 const devices = useDevicesStore();
+const zwaveGroups = computed(() => {
+  const ownNode = devices.controllers.zwave.ownNodeId;
+  const controller = devices.zwave.find(device => ownNode != null && String(device.radioId) === String(ownNode));
+  const paired = devices.zwave.filter(device => device !== controller);
+  return [
+    { title: "Paired Z-Wave devices", items: paired, controller: false },
+    ...(controller ? [{ title: "USB controller details", items: [controller], controller: true }] : []),
+  ];
+});
+const { recovery, now, refresh } = useRecovery();
 const busy = ref(null);
 const { show: showNotice } = useNotice();
 const pin = ref("");
@@ -323,18 +336,28 @@ function publishPreset(preset) {
 <template>
   <div class="space-y-6">
     <div>
-      <h1 class="text-2xl font-semibold text-gray-800 dark:text-gray-100">Devices</h1>
-      <p class="text-sm text-gray-400 mt-1">The app controls both USB coordinators directly.</p>
+      <h1 class="text-2xl font-semibold text-gray-800 dark:text-gray-100">Devices &amp; connections</h1>
+      <p class="text-sm text-gray-600 dark:text-gray-300 mt-1">Pair new devices, check which ones are online and retry a lost connection. Each network lists its USB adapter separately from the devices it manages.</p>
+      <nav aria-label="Device sections" class="flex flex-wrap gap-2 mt-3 text-sm">
+        <a v-for="section in [
+          ['zigbee', 'Zigbee', devices.zigbee.length], ['zwave', 'Z-Wave', zwaveGroups[0].items.length],
+          ['mqtt', 'MQTT messages'], ['matter', 'Matter', devices.matter.length], ['ble', 'Bluetooth LE', devices.ble.length]
+        ]" :key="section[0]" :href="'#' + section[0]"
+          class="rounded-lg border border-gray-200 dark:border-gray-600 px-3 py-1.5 text-gray-700 dark:text-gray-200 hover:underline">
+          {{ section[1] }}<span v-if="section.length > 2"> ({{ section[2] }})</span>
+        </a>
+      </nav>
     </div>
 
     <AppNotice v-if="devices.error" tone="error">
       {{ devices.error }}
     </AppNotice>
 
-    <CardBox title="Zigbee coordinator">
+    <CardBox id="zigbee" title="Zigbee">
+      <p class="text-sm text-gray-600 dark:text-gray-300 mb-3">The coordinator is the USB adapter that connects Zigbee devices to CORA. Select Permit join, then put your new device in pairing mode.</p>
       <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div class="text-sm">
-          <span class="font-medium text-gray-700 dark:text-gray-200">{{ devices.controllers.zigbee.status }}</span>
+          <span class="font-medium text-gray-700 dark:text-gray-200">USB coordinator · {{ devices.controllers.zigbee.status }}</span>
           <span class="text-gray-400 ml-2">{{ devices.controllers.zigbee.port }}</span>
           <span v-if="devices.controllers.zigbee.error" class="text-red-500 ml-2">{{ devices.controllers.zigbee.error }}</span>
         </div>
@@ -346,17 +369,18 @@ function publishPreset(preset) {
           <BaseButton variant="ghost" :disabled="busy || devices.controllers.zigbee.status !== 'ready'" @click="run('zigbee-backup', () => devices.backup('zigbee'))">Backup</BaseButton>
         </div>
       </div>
+      <h3 class="text-sm font-semibold text-gray-600 dark:text-gray-300 border-t dark:border-gray-700 pt-3">Paired Zigbee devices ({{ devices.zigbee.length }})</h3>
       <div v-if="devices.zigbee.length === 0" class="text-sm text-gray-400">
-        No devices paired. Enable joining here, then reset a Zigbee device into pairing mode.
+        No Zigbee devices paired yet.
       </div>
       <ul v-else class="divide-y divide-gray-100 dark:divide-gray-700">
         <li
           v-for="device in devices.zigbee"
           :key="device.id"
-          class="flex items-start justify-between gap-4 py-3"
+          class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 py-3"
         >
           <div class="min-w-0">
-            <p class="font-medium text-gray-700 dark:text-gray-200">{{ device.name }}</p>
+            <RadioIdentity :device="device" />
             <p class="text-xs text-gray-400 font-mono break-all">{{ device.radioId }}</p>
             <div v-if="editingAlias[device.id]" class="mt-2 flex flex-wrap items-center gap-2">
               <input
@@ -368,10 +392,10 @@ function publishPreset(preset) {
               <BaseButton variant="ghost" :disabled="busy" @click="saveAlias(device)">Save</BaseButton>
               <BaseButton variant="ghost" :disabled="busy" @click="cancelAliasEdit(device.id)">Cancel</BaseButton>
             </div>
-            <p class="text-xs text-gray-400 mt-1">Interview: {{ device.interviewStatus }} · {{ device.availability }}</p>
-            <p class="text-xs text-gray-500 dark:text-gray-400 font-mono break-all mt-1">{{ JSON.stringify(device.state) }}</p>
+            <p class="text-xs text-gray-400 mt-1">Device interview · {{ device.interviewStatus }}</p>
+            <p v-if="Object.keys(device.state || {}).length" class="text-xs text-gray-500 dark:text-gray-400 font-mono break-all mt-1">{{ JSON.stringify(device.state) }}</p>
           </div>
-          <div class="flex flex-wrap justify-end gap-2 shrink-0">
+          <div class="flex flex-wrap justify-end gap-2">
             <BaseButton v-if="device.state && 'state' in device.state" variant="ghost" :disabled="busy" @click="toggleZigbee(device)">
               {{ device.state.state === "ON" ? "Turn off" : "Turn on" }}
             </BaseButton>
@@ -379,14 +403,17 @@ function publishPreset(preset) {
             <BaseButton variant="ghost" :disabled="busy" @click="run(`zigbee-interview-${device.id}`, () => devices.interviewZigbee(device.id))">Interview</BaseButton>
             <BaseButton variant="danger" :disabled="busy" @click="removeZigbee(device)">Remove</BaseButton>
           </div>
+          <DeviceRecovery class="w-full" :device="device" :info="recovery?.[device.id]" :loading="!recovery"
+            :now="now" :busy="!!busy" @refresh="refresh" />
         </li>
       </ul>
     </CardBox>
 
-    <CardBox title="Z-Wave controller">
+    <CardBox id="zwave" title="Z-Wave">
+      <p class="text-sm text-gray-600 dark:text-gray-300 mb-3">The USB controller manages your Z-Wave network. Select Include to pair a device or Exclude to remove one.</p>
       <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div class="text-sm">
-          <span class="font-medium text-gray-700 dark:text-gray-200">{{ devices.controllers.zwave.status }}</span>
+          <span class="font-medium text-gray-700 dark:text-gray-200">USB controller · {{ devices.controllers.zwave.status }}</span>
           <span class="text-gray-400 ml-2">{{ devices.controllers.zwave.port }}</span>
           <span v-if="devices.controllers.zwave.error" class="text-red-500 ml-2">{{ devices.controllers.zwave.error }}</span>
         </div>
@@ -414,15 +441,15 @@ function publishPreset(preset) {
         </div>
       </div>
 
-      <div v-if="devices.zwave.length === 0" class="text-sm text-gray-400">
-        No Z-Wave nodes included. Start inclusion here and put a device into inclusion mode.
-      </div>
-      <ul v-else class="divide-y divide-gray-100 dark:divide-gray-700">
-        <li v-for="device in devices.zwave" :key="device.id" class="py-4">
-          <div class="flex items-start justify-between gap-4">
+      <section v-for="group in zwaveGroups" :key="group.title" class="border-t dark:border-gray-700 pt-3">
+        <h3 class="text-sm font-semibold text-gray-600 dark:text-gray-300">{{ group.title }}<span v-if="!group.controller"> ({{ group.items.length }})</span></h3>
+        <p v-if="!group.items.length" class="text-sm text-gray-400 mb-3">No Z-Wave devices paired yet.</p>
+        <ul v-else class="divide-y divide-gray-100 dark:divide-gray-700">
+        <li v-for="device in group.items" :key="device.id" class="py-4">
+          <div class="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <p class="font-medium text-gray-700 dark:text-gray-200">{{ device.name }}</p>
-              <p class="text-xs text-gray-400">Node {{ device.radioId }} · {{ device.status }} · Interview: {{ device.interviewStatus }}</p>
+              <RadioIdentity :device="device" />
+              <p class="text-xs text-gray-400">Node {{ device.radioId }} · Device interview · {{ device.interviewStatus }}</p>
               <div v-if="editingAlias[device.id]" class="mt-2 flex flex-wrap items-center gap-2">
                 <input
                   v-model="aliasDrafts[device.id]"
@@ -434,12 +461,15 @@ function publishPreset(preset) {
                 <BaseButton variant="ghost" :disabled="busy" @click="cancelAliasEdit(device.id)">Cancel</BaseButton>
               </div>
             </div>
-            <div class="flex gap-2">
+            <div class="flex flex-wrap gap-2">
               <BaseButton v-if="!editingAlias[device.id]" variant="ghost" :disabled="busy" @click="beginAliasEdit(device)">Alias</BaseButton>
               <BaseButton variant="ghost" :disabled="busy" @click="run(`zwave-interview-${device.id}`, () => devices.interviewZwave(device.id))">Interview</BaseButton>
               <BaseButton variant="ghost" :disabled="busy" @click="run(`zwave-routes-${device.id}`, () => devices.rebuildZwaveRoutes(device.id))">Rebuild routes</BaseButton>
             </div>
           </div>
+          <DeviceRecovery v-if="!group.controller"
+            :device="device" :info="recovery?.[device.id]" :loading="!recovery"
+            :now="now" :busy="!!busy" @refresh="refresh" />
           <div class="mt-3 grid grid-cols-1 lg:grid-cols-2 gap-2">
             <div v-for="entry in Object.values(device.values || {})" :key="entry.key" class="flex items-center justify-between gap-3 rounded border border-gray-100 dark:border-gray-700 p-2">
               <div class="min-w-0">
@@ -450,10 +480,12 @@ function publishPreset(preset) {
             </div>
           </div>
         </li>
-      </ul>
+        </ul>
+      </section>
     </CardBox>
 
-    <CardBox title="MQTT broker">
+    <CardBox id="mqtt" title="MQTT messages">
+      <p class="text-sm text-gray-600 dark:text-gray-300 mb-3">MQTT lets other systems share updates with CORA. Subscribe to a topic to receive messages or publish a message to send one.</p>
       <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div class="text-sm">
           <span class="font-medium text-gray-700 dark:text-gray-200">{{ devices.controllers.mqtt?.status || "stopped" }}</span>
@@ -529,7 +561,10 @@ function publishPreset(preset) {
         <ul v-else class="space-y-2">
           <li v-for="device in devices.mqtt" :key="device.id" class="rounded border border-gray-100 dark:border-gray-700 p-2">
             <div class="flex items-start justify-between gap-2">
-              <p class="font-mono text-xs text-gray-600 dark:text-gray-300">{{ device.state?.topic }}</p>
+              <div>
+                <p v-if="device.alias" class="font-medium text-gray-700 dark:text-gray-200">{{ device.alias }}</p>
+                <p class="font-mono text-xs text-gray-600 dark:text-gray-300">{{ device.state?.topic }}</p>
+              </div>
               <BaseButton v-if="!editingAlias[device.id]" variant="ghost" :disabled="busy" @click="beginAliasEdit(device)">Alias</BaseButton>
             </div>
             <div v-if="editingAlias[device.id]" class="mt-2 flex flex-wrap items-center gap-2">
@@ -548,7 +583,8 @@ function publishPreset(preset) {
       </div>
     </CardBox>
 
-    <CardBox title="Matter controller">
+    <CardBox id="matter" title="Matter devices">
+      <p class="text-sm text-gray-600 dark:text-gray-300 mb-3">Discover Matter devices on your home network. Use Commission with a setup code to add a device to CORA.</p>
       <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div class="text-sm">
           <span class="font-medium text-gray-700 dark:text-gray-200">{{ devices.controllers.matter?.status || "stopped" }}</span>
@@ -643,7 +679,8 @@ function publishPreset(preset) {
       </ul>
     </CardBox>
 
-    <CardBox title="BLE controller">
+    <CardBox id="ble" title="Bluetooth Low Energy (BLE)">
+      <p class="text-sm text-gray-600 dark:text-gray-300 mb-3">This bridge shows updates sent to CORA for Bluetooth tags and sensors. It does not scan for nearby Bluetooth devices.</p>
       <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div class="text-sm">
           <span class="font-medium text-gray-700 dark:text-gray-200">{{ devices.controllers.ble?.status || "stopped" }}</span>
@@ -653,7 +690,7 @@ function publishPreset(preset) {
           <BaseButton variant="ghost" :disabled="busy" @click="cleanupVirtual('ble')">Cleanup virtual</BaseButton>
         </div>
       </div>
-      <div v-if="devices.ble.length === 0" class="text-sm text-gray-400">No BLE devices discovered yet.</div>
+      <div v-if="devices.ble.length === 0" class="text-sm text-gray-400">No Bluetooth devices have reported data yet.</div>
       <ul v-else class="divide-y divide-gray-100 dark:divide-gray-700">
         <li v-for="device in devices.ble" :key="device.id" class="py-3 flex items-start justify-between gap-4">
           <div class="min-w-0">

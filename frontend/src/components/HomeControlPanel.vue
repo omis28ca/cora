@@ -1,172 +1,241 @@
 <script setup>
-import { computed } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import HomeIcon from "./HomeIcon.vue";
-import { formatMetric } from "../utils/deviceModel.js";
+import { formatMetric, moveDeviceTo } from "../utils/deviceModel.js";
+import { useDevicesStore } from "../stores/devices.js";
+import { useNotice } from "../composables/useNotice.js";
+import { degrees } from "../utils/home.js";
 
 const props = defineProps({
-  group: { type: Object, default: null },
-  device: { type: Object, default: null },
-  busy: { type: Boolean, default: false },
-  shape: { type: String, default: "ellipse" }, // "ellipse" | "card"
+  group: Object, device: Object, busy: Boolean,
+  zone: Object, zones: Array, unit: String, alerts: Object,
 });
+const emit = defineEmits(["select-device", "toggle", "adjust", "change-unit", "recovery", "edit", "drag-device", "move-device"]);
+const drag = ref(null);
+const devices = useDevicesStore();
+const notice = useNotice();
+const orderDialog = ref(null);
+const savingOrder = ref(false);
+const orderStatus = ref("");
+const heading = ref(null);
 
-const emit = defineEmits(["select-device", "toggle", "adjust", "level"]);
+async function saveOrder(ids) {
+  if (!ids || savingOrder.value) return;
+  const key = props.group.key;
+  savingOrder.value = true;
+  orderStatus.value = "Saving…";
+  try {
+    await devices.saveDeviceOrder(key, ids);
+    orderStatus.value = ids.length ? "Device order saved" : "Alphabetical order restored";
+    if (!orderDialog.value?.open) notice.show(orderStatus.value, "success");
+  } catch (err) {
+    orderStatus.value = err.message || "Could not save device order";
+    if (!orderDialog.value?.open) notice.show(orderStatus.value, "error");
+  } finally {
+    savingOrder.value = false;
+  }
+}
 
-const siblings = computed(() => (props.group?.devices || []).filter((item) => item.id !== props.device?.id));
+function reorder(id, destination) {
+  saveOrder(moveDeviceTo(props.group.devices, id, destination));
+}
+let suppressClick = false;
+let scrollFrame;
 
-const quickToggles = computed(() => siblings.value.filter((item) => item.power).slice(0, 2));
+function startDrag(event) {
+  const handle = event.target.closest("[data-move-device]");
+  if (!handle || props.busy || savingOrder.value || !event.isPrimary || event.button !== 0) return;
+  suppressClick = false;
+  const item = props.group.devices.find(device => device.id === handle.dataset.moveDevice);
+  if (!item) return;
+  handle.setPointerCapture(event.pointerId);
+  drag.value = { pointer: event.pointerId, item, startX: event.clientX, startY: event.clientY,
+    list: orderDialog.value.open };
+  window.addEventListener("keydown", escapeDrag);
+}
 
+function escapeDrag(event) {
+  if (event.key === "Escape") cancelDrag();
+}
+
+// Pointer capture prevents touch scrolling. Scroll long destination lists at their edges.
+function updateTarget(state) {
+  cancelAnimationFrame(scrollFrame);
+  const hit = document.elementFromPoint(state.x, state.y);
+  const tray = hit?.closest(".device-targets, .order-list");
+  if (tray) {
+    const rect = tray.getBoundingClientRect();
+    const speed = state.y > rect.bottom - 22 ? 4 : state.y < rect.top + 22 ? -4 : 0;
+    const before = tray.scrollTop;
+    tray.scrollTop += speed;
+    if (before !== tray.scrollTop) scrollFrame = requestAnimationFrame(() => updateTarget(state));
+  }
+  const row = hit?.closest("[data-order-id]")?.dataset.orderId;
+  state.destination = row !== state.item.id ? row : null;
+  const target = !state.list && hit?.closest("[data-device-target]")?.dataset.deviceTarget;
+  state.target = target !== state.item.category ? target : null;
+}
+
+function moveDrag(event) {
+  const state = drag.value;
+  if (state?.pointer !== event.pointerId) return;
+  const distance = Math.hypot(event.clientX - state.startX, event.clientY - state.startY);
+  if (!state.moving && distance < 9) return;
+  suppressClick = true;
+  state.moving = true;
+  state.x = event.clientX;
+  state.y = event.clientY;
+  const box = heading.value.getBoundingClientRect();
+  state.overHeading = state.y >= box.top && state.y <= box.bottom && state.x >= box.left && state.x <= box.right;
+  updateTarget(state);
+  if (distance < 22 || state.overHeading) state.target = null;
+  if (!state.list) emit("drag-device", state);
+}
+
+function cancelDrag() {
+  if (!drag.value) return;
+  window.removeEventListener("keydown", escapeDrag);
+  cancelAnimationFrame(scrollFrame);
+  drag.value = null;
+  emit("drag-device", null);
+}
+function finishDrag(event) {
+  if (drag.value?.pointer !== event.pointerId) return;
+  moveDrag(event);
+  const { item, target, destination } = drag.value;
+  cancelDrag();
+  if (destination) reorder(item.id, destination);
+  else if (target) emit("move-device", item, target);
+}
+function guardClick(event) {
+  if (suppressClick && event.detail && event.target.closest("[data-move-device]")) event.stopPropagation();
+}
+watch(() => props.group.devices.map(item => item.id).join("|"), cancelDrag);
+watch(() => props.group.key, () => orderDialog.value?.close());
+onBeforeUnmount(cancelDrag);
+
+const tabs = computed(() => props.zone
+  ? props.zones.map(zone => ({ id: zone.primary.id, name: zone.primary.raw.alias || zone.name }))
+  : props.group.devices);
+const quickToggles = computed(() => props.zone?.actions ??
+  props.group.devices.filter(item => item.id !== props.device.id && item.power).slice(0, 2));
+const temperature = computed(() => props.zone?.temperature || props.device.temperature);
 const readout = computed(() => {
   const device = props.device;
-  if (!device) return { value: "—", label: "No devices" };
-  if (device.temperature) {
-    return {
-      value: Math.round(device.temperature.value),
-      unit: device.temperature.unit,
-      label: props.group?.key === "pool" ? "Water temperature" : "Temperature",
-    };
-  }
-  if (device.setpoint) {
-    return { value: Math.round(device.setpoint.value), unit: device.setpoint.unit, label: "Target temperature" };
-  }
-  if (device.level) {
-    return { value: device.level.value, unit: "%", label: "Brightness" };
-  }
-  if (device.metrics?.length) {
-    const metric = device.metrics[0];
-    return { value: formatMetric(metric), label: metric.label };
-  }
-  if (device.power) {
-    return { value: device.power.on ? "On" : "Off", label: "Power" };
-  }
+  const metric = temperature.value || device.setpoint;
+  if (metric) return {
+    value: Math.round(degrees(metric, props.unit)), unit: props.unit,
+    label: !temperature.value ? "Target temperature" : props.group.key === "pool" ? "Water temperature" : "Temperature",
+  };
+  if (device.level) return { value: device.level.value, unit: "%", label: "Brightness" };
+  if (device.metrics?.length) return { value: formatMetric(device.metrics[0]), label: device.metrics[0].label };
+  if (device.power) return { value: device.power.on ? "On" : "Off", label: "Power" };
   return { value: "—", label: "No live state" };
 });
-
-const adjustable = computed(() => props.device?.setpoint || props.device?.level || null);
-
-const adjustLabel = computed(() => {
-  const device = props.device;
-  if (device?.setpoint) return `Set to ${Math.round(device.setpoint.value * 10) / 10}${device.setpoint.unit}`;
-  if (device?.level) return `Set to ${device.level.value}%`;
-  return "";
+const target = computed(() => {
+  const { setpoint, level } = props.device;
+  if (setpoint) {
+    const value = degrees(setpoint, props.unit);
+    return (props.unit === "°F" ? Math.round(value) : Math.round(value * 10) / 10) + props.unit;
+  }
+  return level ? level.value + "%" : null;
 });
-
 const status = computed(() => {
   const device = props.device;
-  if (!device) return null;
-  if (device.online === false) return { tone: "bg-red-400", text: "Offline" };
-  if (device.setpoint && device.temperature) {
-    const heating = device.setpoint.value > device.temperature.value + 0.2;
-    return heating ? { tone: "bg-amber-400", text: "Heating" } : { tone: "bg-emerald-400", text: "At temperature" };
+  if (device.online === false) return ["Offline", "#ff7171"];
+  if (device.raw.availability === "stale") return ["Awaiting check-in", "#ffb329"];
+  if (device.raw.availability === "unknown") return ["Checking connection", "#ffb329"];
+  if (device.setpoint && temperature.value) {
+    return degrees(device.setpoint, "°C") > degrees(temperature.value, "°C") + .2
+      ? ["Heating", "#ffb329"] : ["At temperature", "#29ed94"];
   }
-  if (device.power) return device.power.on ? { tone: "bg-emerald-400", text: "On" } : { tone: "bg-gray-400", text: "Off" };
-  return { tone: "bg-sky-400", text: "Reporting" };
+  if (device.power) return device.power.on ? ["On", "#29ed94"] : ["Off", "#aab6cc"];
+  return ["Reporting", "#76cdff"];
 });
-
-function step(direction) {
-  emit("adjust", direction);
+function actionLabel(item) {
+  if (!props.zone) return item.name;
+  return /jet/i.test(item.name) ? "Jets" : "Light";
 }
 </script>
 
 <template>
-  <div
-    class="relative flex flex-col items-center justify-center text-center text-white"
-    :class="
-      shape === 'ellipse'
-        ? 'h-full w-full rounded-[50%] border border-white/25 bg-white/10 px-[11%] py-[5%] backdrop-blur-xl shadow-[0_0_60px_rgba(0,0,0,0.35)]'
-        : 'gap-3 rounded-3xl border border-white/20 bg-white/10 p-5 backdrop-blur-xl'
-    "
-  >
-    <div v-if="!group" class="text-sm text-white/70">No devices discovered yet.</div>
-
+  <section class="lens home-hub" :aria-label="group.label">
+    <div ref="heading" class="home-device-heading" @pointerdown="startDrag" @pointermove="moveDrag"
+      @pointerup="finishDrag" @pointercancel="cancelDrag" @lostpointercapture="cancelDrag"
+      @click.capture="guardClick">
+    <button class="device-handle" :data-move-device="device.id" :aria-label="'Move ' + device.name"
+      title="Drag to a category or tap to edit" @click="$emit('edit', device)">
+      <HomeIcon :name="device.icon" class="device-glyph" />
+    </button>
+    <div v-if="tabs.length > 1 && tabs.length <= 3" class="selector">
+      <button v-for="item in tabs" :key="item.id" :aria-pressed="item.id === device.id"
+        :data-move-device="item.id" :data-order-id="item.id" :class="{ 'order-target': drag?.destination === item.id }"
+        :title="item.name + ' · Drag onto another tab or category'" @click="$emit('select-device', item.id)">{{ item.name }}</button>
+    </div>
+    <select v-else-if="tabs.length > 3" class="glass device-list" aria-label="Device" :value="device.id"
+      @change="$emit('select-device', $event.target.value)">
+      <option v-for="item in tabs" :key="item.id" :value="item.id">{{ item.name }}</option>
+    </select>
+    <div v-else class="single-name" :data-move-device="device.id" :title="device.name + ' · Drag to a category'">{{ device.raw.alias || zone?.name || device.name }}</div>
+    <button class="home-edit" :aria-label="'Edit ' + device.name" title="Edit device" @click="$emit('edit', device)">
+      <HomeIcon name="edit" />
+    </button>
+    <button v-if="group.devices.length > 1 || group.ordered" class="home-edit" aria-label="Reorder devices"
+      title="Reorder devices" @click="orderStatus = ''; orderDialog.showModal()"><HomeIcon name="sort" /></button>
+    </div>
+    <dialog ref="orderDialog" class="radio-dialog home-rename" aria-label="Reorder devices"
+      @click.self="orderDialog.close()" @close="cancelDrag">
+      <div>
+        <header><h2>Reorder devices</h2><button @click="orderDialog.close()">Done</button></header>
+        <p class="mb-3 break-words">{{ group.label }} · Drag the handles or use the arrows. Changes save automatically.</p>
+        <ol class="order-list" @pointerdown="startDrag" @pointermove="moveDrag" @pointerup="finishDrag"
+          @pointercancel="cancelDrag" @lostpointercapture="cancelDrag">
+          <li v-for="(item, index) in group.devices" :key="item.id" :data-order-id="item.id"
+            :class="{ 'order-target': drag?.destination === item.id, 'order-source': drag?.moving && drag.item.id === item.id }">
+            <span :data-move-device="item.id" title="Drag to reorder"><HomeIcon name="grip" /></span>
+            <span class="grow break-words min-w-0">{{ item.name }}</span>
+            <button :disabled="savingOrder || !index" :aria-label="'Move ' + item.name + ' up'"
+              @click="reorder(item.id, group.devices[index - 1].id)">↑</button>
+            <button :disabled="savingOrder || index === group.devices.length - 1" :aria-label="'Move ' + item.name + ' down'"
+              @click="reorder(item.id, group.devices[index + 1].id)">↓</button>
+          </li>
+        </ol>
+        <button class="mt-3 text-cyan-200 py-2" :disabled="!group.ordered || savingOrder" @click="saveOrder([])">Reset to alphabetical</button>
+        <p role="status">{{ orderStatus }}</p>
+      </div>
+    </dialog>
+    <slot v-if="drag?.moving && !drag.list && !drag.overHeading" name="destinations" />
+    <Teleport to="body">
+      <div v-if="drag?.moving && !drag.list" class="device-ghost" :style="{left: drag.x+'px', top: drag.y+'px'}">
+        <HomeIcon :name="drag.item.icon" /><span>{{ drag.item.name }}</span>
+      </div>
+    </Teleport>
+    <slot v-if="alerts[device.id]" name="recovery" />
     <template v-else>
-      <!-- device selector -->
-      <div
-        v-if="group.devices.length > 1"
-        class="flex max-w-full items-center gap-1 rounded-full border border-white/20 bg-black/20 p-1"
-      >
-        <button
-          v-for="item in group.devices.slice(0, 3)"
-          :key="item.id"
-          type="button"
-          class="max-w-[110px] truncate rounded-full px-3 py-1 text-xs font-medium transition"
-          :class="item.id === device?.id ? 'bg-cyan-400/90 text-slate-900' : 'text-white/75 hover:text-white'"
-          @click="emit('select-device', item.id)"
-        >
-          {{ item.name }}
-        </button>
-      </div>
-
-      <!-- primary readout -->
-      <div class="mt-1.5 leading-none">
-        <span class="text-4xl font-light tracking-tight lg:text-6xl">{{ readout.value }}</span>
-        <span v-if="readout.unit" class="ml-1 align-top text-xl font-light lg:text-2xl">{{ readout.unit }}</span>
-      </div>
-      <div class="mt-1 text-xs text-white/70 lg:text-sm">{{ readout.label }}</div>
-
-      <!-- adjust row -->
-      <div v-if="adjustable" class="mt-2 flex items-center gap-2 lg:mt-3 lg:gap-3">
-        <button
-          type="button"
-          class="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-white/25 bg-white/10 transition hover:bg-white/20 disabled:opacity-40 lg:h-11 lg:w-11"
-          :disabled="busy"
-          aria-label="Decrease"
-          @click="step(-1)"
-        >
-          <HomeIcon name="minus" :size="18" />
-        </button>
-        <div class="rounded-full border border-white/25 bg-white/10 px-4 py-2 text-sm font-medium whitespace-nowrap lg:px-5 lg:py-2.5">
-          {{ adjustLabel }}
-        </div>
-        <button
-          type="button"
-          class="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-white/25 bg-white/10 transition hover:bg-white/20 disabled:opacity-40 lg:h-11 lg:w-11"
-          :disabled="busy"
-          aria-label="Increase"
-          @click="step(1)"
-        >
-          <HomeIcon name="plus" :size="18" />
-        </button>
-      </div>
-
-      <!-- main power -->
-      <button
-        v-else-if="device?.power"
-        type="button"
-        class="mt-2 flex items-center gap-2 rounded-full border border-white/25 px-5 py-2 text-sm font-medium transition disabled:opacity-40 lg:mt-3 lg:py-2.5"
-        :class="device.power.on ? 'bg-cyan-400/90 text-slate-900' : 'bg-white/10 hover:bg-white/20'"
-        :disabled="busy"
-        @click="emit('toggle', device)"
-      >
-        <HomeIcon name="power" :size="18" />
-        {{ device.power.on ? "Turn off" : "Turn on" }}
+    <div class="reading" :class="{long: String(readout.value).length > 4}">
+      {{ readout.value }}<button v-if="temperature || device.setpoint" title="Switch temperature units"
+        @click="$emit('change-unit')">{{ readout.unit }}</button><span v-else>{{ readout.unit }}</span>
+    </div>
+    <div class="metric-label">{{ readout.label }}</div>
+    <div v-if="target" class="adjust">
+      <button class="glass" aria-label="Decrease" :disabled="busy" @click="$emit('adjust', -1)"><HomeIcon name="minus" /></button>
+      <div class="glass">Set to <b>{{ target }}</b></div>
+      <button class="glass" aria-label="Increase" :disabled="busy" @click="$emit('adjust', 1)"><HomeIcon name="plus" /></button>
+    </div>
+    <button v-else-if="device.power" class="glass main-power" :disabled="busy" @click="$emit('toggle', device)">
+      <HomeIcon name="power" />{{ device.power.on ? "Turn off" : "Turn on" }}
+    </button>
+    <div class="home-status"><i class="signal" :style="{background: status[1]}"></i>{{ status[0] }}</div>
+    <div v-if="quickToggles.length" class="quick-actions">
+      <button v-for="item in quickToggles" :key="item.id" class="glass" :title="item.name"
+        :aria-pressed="alerts[item.id] ? undefined : item.power.on" :disabled="busy"
+        @click="alerts[item.id] ? $emit('recovery') : $emit('toggle', item)">
+        <HomeIcon :name="item.raw.homeIcon || (zone ? (actionLabel(item) === 'Jets' ? 'jets' : 'sun') : item.icon)" />
+        <span>{{ item.raw.alias || actionLabel(item) }}</span>
+        <b v-if="alerts[item.id]" class="radio-offline">Check</b>
+        <b v-else>{{ item.power.on ? "On" : "Off" }}</b>
       </button>
-
-      <!-- status -->
-      <div v-if="status" class="mt-1.5 flex items-center gap-2 text-xs text-white/80 lg:text-sm">
-        <span class="h-2 w-2 rounded-full" :class="status.tone" />
-        {{ status.text }}
-      </div>
-
-      <!-- secondary quick actions -->
-      <div
-        v-if="quickToggles.length"
-        class="mt-2 flex w-full items-center justify-center gap-2 border-t border-white/15 pt-2 lg:mt-3 lg:pt-3"
-      >
-        <button
-          v-for="item in quickToggles"
-          :key="item.id"
-          type="button"
-          class="flex min-w-0 flex-1 max-w-[46%] items-center justify-center gap-2 rounded-full border border-white/20 bg-white/5 px-3 py-1.5 text-xs transition hover:bg-white/15 disabled:opacity-40 lg:py-2"
-          :disabled="busy"
-          @click="emit('toggle', item)"
-        >
-          <HomeIcon :name="group.icon" :size="16" />
-          <span class="truncate">{{ item.name }}</span>
-          <span :class="item.power.on ? 'text-cyan-300' : 'text-white/50'">{{ item.power.on ? "On" : "Off" }}</span>
-        </button>
-      </div>
+    </div>
     </template>
-  </div>
+  </section>
 </template>
-

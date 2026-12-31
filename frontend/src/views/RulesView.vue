@@ -1,6 +1,7 @@
 <script setup>
 import { onMounted, ref } from "vue";
 import { useRulesStore } from "../stores/rules.js";
+import { useDevicesStore } from "../stores/devices.js";
 import CardBox from "../components/CardBox.vue";
 import BaseButton from "../components/BaseButton.vue";
 import RuleForm from "../components/RuleForm.vue";
@@ -8,6 +9,7 @@ import AppNotice from "../components/AppNotice.vue";
 import { useNotice } from "../composables/useNotice.js";
 
 const rules = useRulesStore();
+const devices = useDevicesStore();
 const { show: showNotice } = useNotice();
 const showForm = ref(false);
 const editingRule = ref(null);
@@ -52,7 +54,8 @@ function removeRule(id) {
 }
 
 function describeTrigger(t) {
-  const point = t.path ? `${t.device}.${t.path}` : t.device;
+  const name = devices.devices[t.device]?.name || t.device;
+  const point = t.path ? `${name}.${t.path}` : name;
   return `${point} ${t.operator} ${JSON.stringify(t.value)}`;
 }
 </script>

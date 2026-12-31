@@ -23,6 +23,8 @@
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "mqtt": "^5.10.3",
+    "serialport": "^13.0.0",
+    "web-push": "^4.0.0",
     "ws": "^8.18.0",
     "zigbee-herdsman": "^10.7.0",
     "zigbee-herdsman-converters": "^26.88.0",

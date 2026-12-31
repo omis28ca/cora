@@ -8,6 +8,7 @@ server/public/
 # Local environment files
 .env
 **/.env
+**/.env.*.tmp
 !**/.env.example
 
 # Direct radio state and generated security keys

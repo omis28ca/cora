@@ -6,7 +6,7 @@ const { notices, remove } = useNoticeCenter();
 </script>
 
 <template>
-  <div class="fixed top-4 right-4 z-50 w-full max-w-sm space-y-2 pointer-events-none">
+  <div aria-live="polite" aria-relevant="additions" class="fixed top-4 right-4 z-50 w-[calc(100%-2rem)] max-w-sm space-y-2 pointer-events-none">
     <div
       v-for="notice in notices"
       :key="notice.id"

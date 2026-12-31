@@ -1,3 +1,5 @@
+import { locateRadio } from "./usb.js";
+import { startDeadNodeRecovery } from "./zwave-recovery.js";
 import { copyFile, mkdir, open, readFile, rename } from "fs/promises";
 import { randomUUID } from "crypto";
 import path from "path";
@@ -17,6 +19,7 @@ import {
   removeDevice,
   removeZwaveValue,
   reconcileDevices,
+  recordRecovery,
   setControllerState,
   updateZwaveValue,
   upsertDevice,
@@ -92,6 +95,7 @@ export function toZwaveCommandError(error, nodeId) {
 export class ZWaveAdapter {
   constructor(config, dependencies = {}) {
     this.config = config;
+    this.listPorts = dependencies.listPorts;
     this.DriverClass = dependencies.DriverClass || Driver;
     this.driver = null;
     this.stopping = false;
@@ -99,7 +103,9 @@ export class ZWaveAdapter {
     this.restartDelay = 2000;
     this.pendingPrompt = null;
     this.interviewingNodes = new Set();
+    this.manualInterviews = new Map();
     this.activeControllerOperation = null;
+    this.recovery = null;
   }
 
   async start() {
@@ -113,7 +119,8 @@ export class ZWaveAdapter {
     setControllerState("zwave", {
       status: "starting",
       operation: null,
-      port: this.config.port,
+      port: null,
+      error: null,
     });
     await mkdir(this.config.cacheDir, { recursive: true });
 
@@ -143,11 +150,14 @@ export class ZWaveAdapter {
       options.rf.region = region;
     }
 
-    const driver = new this.DriverClass(this.config.port, options);
-    this.driver = driver;
-    this.attachDriverEvents(driver);
-
+    let driver;
     try {
+      const usb = await locateRadio(this.config, this.listPorts);
+      if (this.stopping) return;
+      setControllerState("zwave", { port: usb.path });
+      driver = new this.DriverClass(usb.path, options);
+      this.driver = driver;
+      this.attachDriverEvents(driver);
       await new Promise((resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error("Timed out waiting for Z-Wave controller interview")), 120000);
         timeout.unref?.();
@@ -169,6 +179,8 @@ export class ZWaveAdapter {
         this.hydrateNode(node);
       }
       reconcileDevices("zwave", activeNodeIds);
+      await usb.remember?.();
+      if (this.stopping || this.driver !== driver) return;
       this.restartDelay = 2000;
       setControllerState("zwave", {
         status: "ready",
@@ -181,11 +193,19 @@ export class ZWaveAdapter {
         rfRegion: enumLabel(RFRegion, driver.controller.rfRegion),
         inclusionState: enumLabel(InclusionState, driver.controller.inclusionState),
       });
+      if (!this.restartTimer) {
+        this.recovery = startDeadNodeRecovery(
+          driver.controller,
+          () => Boolean(this.activeControllerOperation || this.interviewingNodes.size),
+          this.config.retryDeadNodes !== false
+        );
+      }
     } catch (error) {
       if (this.stopping) return;
-      if (this.driver === driver) this.driver = null;
+      if (driver && this.driver !== driver) return;
+      this.driver = null;
       try {
-        await driver.destroy();
+        await driver?.destroy();
       } catch {
         // The serial connection may never have opened.
       }
@@ -216,10 +236,12 @@ export class ZWaveAdapter {
     });
     driver.on("node interview completed", (node) => {
       this.interviewingNodes.delete(node.id);
+      this.finishInterviewLog(node.id, "responded");
       this.hydrateNode(node, { interviewStatus: "complete", interviewError: null });
     });
     driver.on("node interview failed", (node, args) => {
       this.interviewingNodes.delete(node.id);
+      if (args.isFinal !== false) this.finishInterviewLog(node.id, "error");
       this.hydrateNode(node, { interviewStatus: "failed", interviewError: args.errorMessage });
     });
   }
@@ -245,6 +267,7 @@ export class ZWaveAdapter {
       this.finishOperation();
     });
     controller.on("node removed", (node) => {
+      this.finishInterviewLog(node.id, "cancelled");
       removeDevice("zwave", String(node.id));
       this.finishOperation();
     });
@@ -260,6 +283,8 @@ export class ZWaveAdapter {
   }
 
   scheduleRestart() {
+    this.recovery?.stop();
+    this.recovery = null;
     if (this.stopping || this.restartTimer || !this.config.enabled) return;
     const delay = this.restartDelay;
     this.restartDelay = Math.min(this.restartDelay * 2, 60000);
@@ -267,6 +292,7 @@ export class ZWaveAdapter {
       this.restartTimer = null;
       this.resolvePrompt(false);
       this.interviewingNodes.clear();
+      for (const id of this.manualInterviews.keys()) this.finishInterviewLog(id, "cancelled");
       this.activeControllerOperation = null;
       setControllerState("zwave", { operation: null, prompt: null });
       const oldDriver = this.driver;
@@ -279,7 +305,7 @@ export class ZWaveAdapter {
         }
       }
       try {
-        await this.start();
+        if (!this.stopping) await this.start();
       } catch (error) {
         console.error(`[zwave] reconnect failed: ${error.message}`);
       }
@@ -506,11 +532,19 @@ export class ZWaveAdapter {
     return { stopped };
   }
 
+  finishInterviewLog(id, outcome) {
+    if (!this.manualInterviews.has(id)) return;
+    recordRecovery("zwave", `zwave:${id}`, "manual", "interview", outcome, this.manualInterviews.get(id));
+    this.manualInterviews.delete(id);
+  }
+
   interview(deviceId) {
     const node = this.getNode(deviceId);
     if (this.interviewingNodes.has(node.id)) throw new Error(`Z-Wave node ${node.id} is already being interviewed`);
     this.interviewingNodes.add(node.id);
+    this.manualInterviews.set(node.id, Date.now());
     node.refreshInfo().catch((error) => {
+      this.finishInterviewLog(node.id, "error");
       this.interviewingNodes.delete(node.id);
       this.hydrateNode(node, { interviewStatus: "failed", interviewError: error.message });
     });
@@ -521,12 +555,18 @@ export class ZWaveAdapter {
   rebuildRoutes(deviceId) {
     const nodeId = nodeIdFromDeviceId(deviceId);
     this.assertControllerIdle();
+    const startedAt = Date.now();
+    const log = outcome => recordRecovery("zwave", `zwave:${nodeId}`, "manual", "route rebuild", outcome, startedAt);
     this.activeControllerOperation = "rebuild-routes";
     setControllerState("zwave", { operation: "rebuild-routes", operationError: null });
     void this.controller
       .rebuildNodeRoutes(nodeId)
-      .then((rebuilt) => setControllerState("zwave", { rebuildResult: { [nodeId]: rebuilt } }))
+      .then((rebuilt) => {
+        log(rebuilt ? "responded" : "error");
+        setControllerState("zwave", { rebuildResult: { [nodeId]: rebuilt } });
+      })
       .catch((error) => {
+        log("error");
         console.error(`[zwave] route rebuild failed for node ${nodeId}: ${error.message}`);
         setControllerState("zwave", { operationError: error.message });
       })
@@ -590,10 +630,13 @@ export class ZWaveAdapter {
 
   async stop() {
     this.stopping = true;
+    this.recovery?.stop();
+    this.recovery = null;
     if (this.restartTimer) clearTimeout(this.restartTimer);
     this.restartTimer = null;
     this.resolvePrompt(false);
     this.interviewingNodes.clear();
+    for (const id of this.manualInterviews.keys()) this.finishInterviewLog(id, "cancelled");
     this.activeControllerOperation = null;
     const driver = this.driver;
     this.driver = null;

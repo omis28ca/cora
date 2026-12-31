@@ -89,6 +89,25 @@ export function onDeviceEvent(listener) {
   return () => listeners.delete(listener);
 }
 
+export function recordRecovery(protocol, device, source, action, outcome, startedAt) {
+  emit({
+    type: "recovery", protocol, device, name: devices.get(device)?.name || device,
+    source, action, outcome, startedAt, durationMs: Math.max(0, Date.now() - startedAt),
+  });
+}
+
+// Preserve the last confirmed state across startup, interviews and normal
+// sleep. Neither unknown nor asleep is evidence of an outage.
+function availabilityOf(device) {
+  switch (device?.availability) {
+    case "dead":
+    case "offline": return "offline";
+    case "stale": return "stale";
+    case "online": return "online";
+    default: return device?.lastAvailability;
+  }
+}
+
 export function makeDeviceId(protocol, radioId) {
   return `${protocol}:${radioId}`;
 }
@@ -132,16 +151,26 @@ export function upsertDevice(protocol, radioId, patch = {}, { emitEvent = true }
   if (normalizeText(safePatch.name)) next.discoveredName = normalizeText(safePatch.name);
   else if (!normalizeText(next.discoveredName)) next.discoveredName = normalizeText(previous?.discoveredName) || id;
   const normalized = normalizeDevice(next, { previous });
+  const radio = protocol === "zigbee" || protocol === "zwave";
+  const before = availabilityOf(previous);
+  if (radio) normalized.lastAvailability = availabilityOf(normalized) || before;
   devices.set(id, normalized);
   if (emitEvent) emit({ type: previous ? "device" : "device-added", protocol, device: id, data: normalized });
+  if (radio && before && before !== normalized.lastAvailability &&
+      String(controllers.get(protocol)?.ownNodeId) !== normalized.radioId) {
+    emit({
+      type: "availability", protocol, device: id, name: normalized.name, model: normalized.model,
+      previous: before, availability: normalized.lastAvailability, lastSeen: normalized.lastSeen,
+    });
+  }
   persistSnapshot();
   return normalized;
 }
 
-export function setDeviceAlias(deviceId, alias) {
+export function setDeviceAlias(deviceId, alias, display = {}) {
   const current = devices.get(deviceId);
   if (!current) return null;
-  const updated = upsertDevice(current.protocol, current.radioId, { alias }, { emitEvent: true });
+  const updated = upsertDevice(current.protocol, current.radioId, { ...display, alias }, { emitEvent: true });
   return updated;
 }
 
@@ -204,7 +233,7 @@ export function updateMqttState(topic, payload, metadata = {}) {
     "mqtt",
     radioId,
     {
-      name: previousDevice?.name || `MQTT ${radioId}`,
+      name: previousDevice?.discoveredName || `MQTT ${radioId}`,
       state: {
         topic: radioId,
         payload,
@@ -316,14 +345,50 @@ export function pruneVirtualDevices(protocol, { olderThanMs = 0, dryRun = false 
   return removed;
 }
 
+let homeCategories = [];
+let homeLayout = [];
+let deviceOrders = {};
+
+export function setDeviceOrder(category, ids) {
+  const next = { ...deviceOrders };
+  if (ids.length) next[category] = ids;
+  else delete next[category];
+  persistence.saveSnapshot?.({ ...getSnapshot(), deviceOrders: next });
+  deviceOrders = next;
+  emit({ type: "device-order", category, ids });
+}
+
+export function setHomeLayout(layout) {
+  persistence.saveSnapshot?.({ ...getSnapshot(), homeLayout: layout });
+  homeLayout = layout;
+  emit({ type: "home-layout", homeLayout });
+}
+
+export function setHomeCategories(categories) {
+  const layout = homeLayout.map(key => key?.startsWith("custom-") && !categories.some(c => c.key === key) ? null : key);
+  const orders = Object.fromEntries(Object.entries(deviceOrders).filter(([key]) =>
+    !key.startsWith("custom-") || categories.some(c => c.key === key)));
+  persistence.saveSnapshot?.({ ...getSnapshot(), homeCategories: categories, homeLayout: layout, deviceOrders: orders });
+  deviceOrders = orders;
+  homeCategories = categories;
+  homeLayout = layout;
+  emit({ type: "home-categories", homeCategories, homeLayout, deviceOrders });
+}
+
 export function getSnapshot() {
   return {
+    homeCategories,
+    homeLayout,
+    deviceOrders,
     controllers: Object.fromEntries(controllers),
     devices: listDevices(),
   };
 }
 
 export function hydrateSnapshot(snapshot = {}) {
+  deviceOrders = snapshot.deviceOrders ?? {};
+  homeLayout = Array.isArray(snapshot.homeLayout) ? snapshot.homeLayout : [];
+  homeCategories = Array.isArray(snapshot.homeCategories) ? snapshot.homeCategories : [];
   devices.clear();
   controllers.set("zigbee", { protocol: "zigbee", status: "stopped", operation: null });
   controllers.set("zwave", { protocol: "zwave", status: "stopped", operation: null });
@@ -347,6 +412,9 @@ export function hydrateSnapshot(snapshot = {}) {
 }
 
 export function resetDeviceStore() {
+  deviceOrders = {};
+  homeLayout = [];
+  homeCategories = [];
   devices.clear();
   controllers.set("zigbee", { protocol: "zigbee", status: "stopped", operation: null });
   controllers.set("zwave", { protocol: "zwave", status: "stopped", operation: null });

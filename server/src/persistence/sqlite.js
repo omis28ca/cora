@@ -105,15 +105,13 @@ export function createSqlitePersistence(config) {
     trimEvents: db.prepare(
       "DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY timestamp DESC, id DESC LIMIT ?)"
     ),
-    listEventsBase: db.prepare(
-      "SELECT id, timestamp, type, protocol, device, payload FROM events ORDER BY timestamp DESC, id DESC LIMIT ?"
-    ),
-    listEventsByProtocol: db.prepare(
-      "SELECT id, timestamp, type, protocol, device, payload FROM events WHERE protocol = ? ORDER BY timestamp DESC, id DESC LIMIT ?"
-    ),
-    listEventsByDevice: db.prepare(
-      "SELECT id, timestamp, type, protocol, device, payload FROM events WHERE device = ? ORDER BY timestamp DESC, id DESC LIMIT ?"
-    ),
+    listEvents: db.prepare(`
+      SELECT id, timestamp, type, protocol, device, payload FROM events
+      WHERE (@protocol IS NULL OR protocol = @protocol)
+        AND (@device IS NULL OR device = @device)
+        AND (@recoveryOnly = 0 OR type IN ('availability', 'recovery'))
+      ORDER BY timestamp DESC, id DESC LIMIT @limit
+    `),
     upsertDeviceAlias: db.prepare(
       "INSERT INTO device_aliases (device_id, alias, updated_at) VALUES (?, ?, ?) " +
         "ON CONFLICT(device_id) DO UPDATE SET alias=excluded.alias, updated_at=excluded.updated_at"
@@ -201,13 +199,11 @@ export function createSqlitePersistence(config) {
     appendEventTx(event);
   }
 
-  function listEvents({ limit = 100, protocol, device } = {}) {
+  function listEvents({ limit = 100, protocol, device, recoveryOnly = false } = {}) {
     const clampedLimit = Math.max(1, Math.min(Number(limit) || 100, 1000));
-    const rows = device
-      ? statements.listEventsByDevice.all(String(device), clampedLimit)
-      : protocol
-        ? statements.listEventsByProtocol.all(String(protocol), clampedLimit)
-        : statements.listEventsBase.all(clampedLimit);
+    const rows = statements.listEvents.all({
+      limit: clampedLimit, protocol: protocol || null, device: device || null, recoveryOnly: Number(recoveryOnly),
+    });
     return rows.map((row) => ({
       id: row.id,
       timestamp: row.timestamp,
@@ -256,6 +252,14 @@ export function createSqlitePersistence(config) {
 
   return {
     close,
+    phoneSessions: {
+      load: () => fromJson(statements.getKv.get("phone-sessions")?.value, []),
+      save: sessions => statements.setKv.run("phone-sessions", toJson(sessions), now()),
+    },
+    push: {
+      load: () => fromJson(statements.getKv.get("web-push")?.value, null),
+      save: state => statements.setKv.run("web-push", toJson(state), now()),
+    },
     rules,
     saveSnapshot,
     loadSnapshot,

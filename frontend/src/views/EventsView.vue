@@ -1,10 +1,12 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import CardBox from "../components/CardBox.vue";
+import PushAlerts from "../components/PushAlerts.vue";
 import BaseButton from "../components/BaseButton.vue";
 import AppNotice from "../components/AppNotice.vue";
 import { useDevicesStore } from "../stores/devices.js";
 import { useNotice } from "../composables/useNotice.js";
+import { availabilityMessage, recoveryMessage } from "../utils/radioEvents.js";
 
 const devices = useDevicesStore();
 const loading = ref(false);
@@ -12,6 +14,9 @@ const events = ref([]);
 const limit = ref(100);
 const protocol = ref("");
 const device = ref("");
+const recoveryOnly = ref(false);
+let recoveryTimer;
+let requestId = 0;
 const autoRefresh = ref(false);
 const autoRefreshSeconds = ref(5);
 const expandedEventIds = ref(new Set());
@@ -33,6 +38,7 @@ function loadPreferences() {
     if (typeof parsed.device === "string") {
       device.value = parsed.device;
     }
+    recoveryOnly.value = Boolean(parsed.recoveryOnly);
     autoRefresh.value = Boolean(parsed.autoRefresh);
     if (Number.isFinite(Number(parsed.autoRefreshSeconds))) {
       autoRefreshSeconds.value = Math.max(1, Math.min(60, Number(parsed.autoRefreshSeconds)));
@@ -47,6 +53,7 @@ function savePreferences() {
     limit: limit.value,
     protocol: protocol.value,
     device: device.value,
+    recoveryOnly: recoveryOnly.value,
     autoRefresh: autoRefresh.value,
     autoRefreshSeconds: autoRefreshSeconds.value,
   };
@@ -57,6 +64,7 @@ function resetFilters() {
   limit.value = 100;
   protocol.value = "";
   device.value = "";
+  recoveryOnly.value = false;
   autoRefresh.value = false;
   autoRefreshSeconds.value = 5;
   stopAutoRefresh();
@@ -66,18 +74,20 @@ function resetFilters() {
 }
 
 async function refreshEvents() {
+  const id = ++requestId;
   loading.value = true;
   try {
     const response = await devices.listEvents({
       limit: Number(limit.value),
       protocol: protocol.value,
       device: device.value.trim(),
+      recoveryOnly: recoveryOnly.value,
     });
-    events.value = response?.events || [];
+    if (id === requestId) events.value = response?.events || [];
   } catch {
     // The shared devices store writes API errors to devices.error.
   } finally {
-    loading.value = false;
+    if (id === requestId) loading.value = false;
   }
 }
 
@@ -86,7 +96,13 @@ function formatTime(timestamp) {
   return new Date(timestamp).toLocaleString();
 }
 
+function eventName(event) {
+  return devices.devices[event.device]?.name || event.name;
+}
+
 function eventPreview(event) {
+  if (event.type === "availability") return availabilityMessage({ ...event, name: eventName(event) });
+  if (event.type === "recovery") return recoveryMessage(event);
   const preview = {
     type: event.type,
     protocol: event.protocol,
@@ -160,17 +176,24 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  clearTimeout(recoveryTimer);
   stopAutoRefresh();
 });
 
-watch([limit, protocol, device, autoRefresh, autoRefreshSeconds], () => {
+watch(() => devices.recoveryRevision, () => {
+  if (!recoveryOnly.value) return;
+  clearTimeout(recoveryTimer);
+  recoveryTimer = setTimeout(refreshEvents, 250);
+});
+
+watch([limit, protocol, device, recoveryOnly, autoRefresh, autoRefreshSeconds], () => {
   savePreferences();
 });
 </script>
 
 <template>
   <div class="space-y-6">
-    <div class="flex items-center justify-between gap-3">
+    <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 class="text-2xl font-semibold text-gray-800 dark:text-gray-100">Events</h1>
         <p class="text-sm text-gray-400 mt-1">Persisted event history from the database.</p>
@@ -187,6 +210,7 @@ watch([limit, protocol, device, autoRefresh, autoRefreshSeconds], () => {
       {{ devices.error }}
     </AppNotice>
 
+    <PushAlerts />
     <CardBox title="Filters">
       <form class="grid grid-cols-1 md:grid-cols-[140px_180px_1fr_auto] gap-3" @submit.prevent="refreshEvents">
         <input
@@ -213,7 +237,11 @@ watch([limit, protocol, device, autoRefresh, autoRefreshSeconds], () => {
         />
         <BaseButton type="submit" :disabled="loading">Apply</BaseButton>
       </form>
-      <div class="mt-2 flex justify-end">
+      <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+        <label class="flex items-center gap-2 text-sm">
+          <input v-model="recoveryOnly" type="checkbox" @change="refreshEvents" />
+          Recovery and availability only
+        </label>
         <BaseButton type="button" variant="ghost" :disabled="loading" @click="resetFilters">Reset filters</BaseButton>
       </div>
       <div class="mt-3 flex flex-wrap items-center gap-3 text-sm">
@@ -236,10 +264,10 @@ watch([limit, protocol, device, autoRefresh, autoRefreshSeconds], () => {
       </div>
     </CardBox>
 
-    <CardBox title="Recent events">
+    <CardBox :title="recoveryOnly ? 'Device recovery · Live' : 'Recent events'">
       <div v-if="events.length === 0" class="text-sm text-gray-400">No events recorded yet.</div>
       <div v-else class="overflow-x-auto">
-        <table class="w-full text-sm">
+        <table class="w-full min-w-[680px] text-sm text-left">
           <thead>
             <tr class="text-left text-gray-400 border-b border-gray-100 dark:border-gray-700">
               <th class="py-2 font-medium">Time</th>
@@ -252,11 +280,16 @@ watch([limit, protocol, device, autoRefresh, autoRefreshSeconds], () => {
           <tbody>
             <template v-for="event in events" :key="event.id">
               <tr class="border-b border-gray-50 dark:border-gray-700/50 align-top">
-                <td class="py-2 text-xs text-gray-500 whitespace-nowrap">{{ formatTime(event.timestamp) }}</td>
-                <td class="py-2 text-gray-700 dark:text-gray-200">{{ event.type }}</td>
-                <td class="py-2 text-gray-500">{{ event.protocol || "-" }}</td>
-                <td class="py-2 text-xs font-mono text-gray-500 break-all">{{ event.device || "-" }}</td>
-                <td class="py-2 text-xs font-mono text-gray-500 break-all">
+                <td class="py-2 pr-3 text-xs text-gray-500 whitespace-nowrap">{{ formatTime(event.timestamp) }}</td>
+                <td class="py-2 pr-3 text-gray-700 dark:text-gray-200">{{ event.type }}</td>
+                <td class="py-2 pr-3 text-gray-500">{{ event.protocol || "-" }}</td>
+                <td class="py-2 pr-3 text-xs text-gray-500">
+                  <div v-if="eventName(event)" class="font-medium text-gray-700 dark:text-gray-200">{{ eventName(event) }}</div>
+                  <span class="font-mono break-all">{{ event.device || "-" }}</span>
+                </td>
+                <td class="py-2 text-xs" :class="event.type === 'recovery' || event.type === 'availability'
+                  ? (event.availability === 'online' || event.outcome === 'responded' ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300')
+                  : 'font-mono text-gray-500 break-all'">
                   <div class="flex items-start justify-between gap-2">
                     <span>{{ eventPreview(event) }}</span>
                     <button

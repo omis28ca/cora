@@ -1,5 +1,7 @@
 import { defineStore } from "pinia";
 import { apiFetch, websocketUrl } from "../api.js";
+import { useNotice } from "../composables/useNotice.js";
+import { availabilityMessage } from "../utils/radioEvents.js";
 
 export const useDevicesStore = defineStore("devices", {
   state: () => ({
@@ -11,7 +13,11 @@ export const useDevicesStore = defineStore("devices", {
       ble: { status: "stopped" },
     },
     devices: {},
+    homeCategories: [],
+    homeLayout: [],
+    deviceOrders: {},
     connected: false,
+    recoveryRevision: 0,
     error: null,
     socket: null,
   }),
@@ -24,6 +30,9 @@ export const useDevicesStore = defineStore("devices", {
   },
   actions: {
     applySnapshot(data) {
+      this.homeCategories = data.homeCategories || [];
+      this.homeLayout = data.homeLayout || [];
+      this.deviceOrders = data.deviceOrders || {};
       this.controllers = data.controllers;
       this.devices = Object.fromEntries(data.devices.map((device) => [device.id, device]));
     },
@@ -38,15 +47,33 @@ export const useDevicesStore = defineStore("devices", {
       this.socket = socket;
 
       socket.onopen = () => (this.connected = true);
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         this.connected = false;
         this.socket = null;
+        if (event.code === 1008) {
+          window.location.replace("/signed-out");
+          return;
+        }
         setTimeout(() => this.connectSocket(), 2000); // simple reconnect
       };
       socket.onmessage = (event) => {
         const msg = JSON.parse(event.data);
         if (msg.type === "snapshot") {
           this.applySnapshot(msg);
+        } else if (msg.type === "device-order") {
+          this.applyDeviceOrder(msg);
+        } else if (msg.type === "home-layout") {
+          this.homeLayout = msg.homeLayout;
+        } else if (msg.type === "home-categories") {
+          this.homeCategories = msg.homeCategories;
+          this.deviceOrders = msg.deviceOrders || {};
+          this.homeLayout = msg.homeLayout;
+        } else if (msg.type === "availability" || msg.type === "recovery") {
+          this.recoveryRevision++;
+          if (msg.type === "availability") {
+            const tone = msg.availability === "online" ? "success" : msg.availability === "offline" ? "error" : "info";
+            useNotice().show(availabilityMessage(msg), tone, 7500);
+          }
         } else if (msg.type === "controller") {
           this.controllers = { ...this.controllers, [msg.protocol]: msg.controller };
         } else if (msg.type === "device" || msg.type === "device-added") {
@@ -129,7 +156,41 @@ export const useDevicesStore = defineStore("devices", {
     },
 
     setDeviceAlias(deviceId, alias) {
-      return this.put(`/api/devices/${encodeURIComponent(deviceId)}/alias`, { alias });
+      return this.setDeviceDisplay(deviceId, { alias });
+    },
+
+    applyDeviceOrder({ category, ids }) {
+      if (ids.length) this.deviceOrders[category] = ids;
+      else delete this.deviceOrders[category];
+    },
+
+    async saveDeviceOrder(category, ids) {
+      this.applyDeviceOrder(await this.put(`/api/home/categories/${encodeURIComponent(category)}/order`, { ids }));
+    },
+
+    async saveHomeLayout(homeLayout) {
+      const result = await this.put("/api/home/layout", { homeLayout });
+      this.homeLayout = result.homeLayout;
+    },
+
+    async saveHomeCategory(key, data) {
+      const result = await this.request("/api/home/categories" + (key ? "/" + encodeURIComponent(key) : ""), {
+        method: !data ? "DELETE" : key ? "PUT" : "POST",
+        body: JSON.stringify(data),
+      });
+      this.homeCategories = result.homeCategories;
+      return result.category;
+    },
+
+    async setDeviceDisplay(deviceId, display) {
+      const result = await this.put(`/api/devices/${encodeURIComponent(deviceId)}/display`, display);
+      // Update even if the socket disconnected while saving. Preserve newer sensor readings.
+      const current = this.devices[deviceId];
+      if (current && (current._lastUpdated ?? 0) <= result.device._lastUpdated) {
+        const { name, alias, homeCategory, homeIcon } = result.device;
+        this.devices[deviceId] = { ...current, name, alias, homeCategory, homeIcon };
+      }
+      return result;
     },
 
     sendMatterCommand(deviceId, payload, options) {
@@ -156,16 +217,21 @@ export const useDevicesStore = defineStore("devices", {
       return this.request("/api/mqtt/subscriptions");
     },
 
-    listEvents({ limit = 100, protocol = "", device = "" } = {}) {
+    listEvents({ limit = 100, protocol = "", device = "", recoveryOnly = false } = {}) {
       const params = new URLSearchParams();
       if (limit != null) params.set("limit", String(limit));
       if (protocol) params.set("protocol", protocol);
       if (device) params.set("device", device);
+      if (recoveryOnly) params.set("recoveryOnly", "true");
       return this.request(`/api/events?${params.toString()}`);
     },
 
     permitZigbeeJoin(seconds) {
       return this.post("/api/controllers/zigbee/permit-join", { seconds });
+    },
+
+    retryDevice({ protocol, radioId }) {
+      return this.post(`/api/controllers/${protocol}/devices/${encodeURIComponent(radioId)}/retry`);
     },
 
     interviewZigbee(deviceId) {

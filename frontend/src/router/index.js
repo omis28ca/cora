@@ -32,6 +32,12 @@ const routes = [
     component: () => import("../views/EventsView.vue"),
     meta: { title: "Events" },
   },
+  {
+    path: "/settings",
+    name: "settings",
+    component: () => import("../views/SettingsView.vue"),
+    meta: { title: "Settings" },
+  },
 ];
 
 const router = createRouter({

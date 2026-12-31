@@ -1,0 +1,41 @@
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+	default_sni {$CORA_LAN_IP}
+}
+
+# Phones need the public CA before they can validate the dashboard's HTTPS.
+# This separate listener has no proxy, directory listing or access to CA keys.
+http://{$CORA_LAN_IP}:8084 {
+	bind {$CORA_LAN_IP}
+	@outside not remote_ip {$CORA_LAN_SUBNET}
+	handle @outside {
+		respond 403
+	}
+	@certificate {
+		method GET HEAD
+		path /CORA-Home-CA.crt
+	}
+	handle @certificate {
+		root * {$XDG_DATA_HOME}/cora-public
+		header Content-Type application/x-x509-ca-cert
+		header Cache-Control no-store
+		header X-Content-Type-Options nosniff
+		file_server
+	}
+	handle {
+		respond 404
+	}
+}
+
+https://{$CORA_LAN_IP}:8443 {
+	bind {$CORA_LAN_IP}
+	tls internal
+	@outside not remote_ip {$CORA_LAN_SUBNET}
+	respond @outside 403
+	# The local readiness endpoint contains controller details.
+	respond /api/ready 403
+	respond /api/phone/issue 403
+	reverse_proxy 127.0.0.1:{$CORA_HTTP_PORT}
+}

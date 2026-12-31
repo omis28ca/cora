@@ -108,6 +108,7 @@ async function loadOrCreateSecrets(filePath, env) {
 
 export async function loadConfig(env = process.env) {
   const dataDir = path.resolve(env.DATA_DIR || path.join(process.cwd(), "data"));
+  const trackUsb = parseBoolean(env.RADIO_USB_TRACKING, ["linux", "win32"].includes(process.platform));
   const secretsPath = path.resolve(env.RADIO_SECRETS_PATH || path.join(dataDir, "radio-secrets.json"));
   const secrets = await loadOrCreateSecrets(secretsPath, env);
   const zigbeeChannel = parseInteger(env.ZIGBEE_CHANNEL, 15, { min: 11, max: 26 });
@@ -134,7 +135,9 @@ export async function loadConfig(env = process.env) {
     secretsPath,
     zigbee: {
       enabled: parseBoolean(env.ZIGBEE_ENABLED, true),
-      port: env.ZIGBEE_ADAPTER_PATH || "COM5",
+      retryOfflineDevices: parseBoolean(env.ZIGBEE_RETRY_OFFLINE_DEVICES, true),
+      port: env.ZIGBEE_ADAPTER_PATH || (process.platform === "win32" ? "COM5" : "/dev/zigbee"),
+      usbBinding: trackUsb ? path.join(dataDir, "zigbee-usb.json") : null,
       adapter: env.ZIGBEE_ADAPTER_TYPE || "ember",
       baudRate: parseInteger(env.ZIGBEE_BAUD_RATE, 115200, { min: 1200, max: 1000000 }),
       rtscts: parseBoolean(env.ZIGBEE_RTSCTS, false),
@@ -148,7 +151,9 @@ export async function loadConfig(env = process.env) {
     },
     zwave: {
       enabled: parseBoolean(env.ZWAVE_ENABLED, true),
-      port: env.ZWAVE_ADAPTER_PATH || "COM4",
+      retryDeadNodes: parseBoolean(env.ZWAVE_RETRY_DEAD_NODES, true),
+      port: env.ZWAVE_ADAPTER_PATH || (process.platform === "win32" ? "COM4" : "/dev/zwave"),
+      usbBinding: trackUsb ? path.join(dataDir, "zwave-usb.json") : null,
       cacheDir: path.join(dataDir, "zwave"),
       backupPath: path.join(dataDir, "zwave", "controller-backup.nvm"),
       rfRegion: env.ZWAVE_RF_REGION || "",
@@ -194,5 +199,3 @@ export async function loadConfig(env = process.env) {
     },
   };
 }
-
-

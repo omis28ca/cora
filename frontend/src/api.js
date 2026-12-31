@@ -10,11 +10,22 @@ export function setApiToken(token) {
   else sessionStorage.removeItem(TOKEN_KEY);
 }
 
+// Convert manual HTTPS sign-ins to the same revocable cookie used by QR scans.
+export async function startBrowserSession(token) {
+  if (!token || location.protocol !== "https:") return false;
+  const response = await fetch("/api/access/session", {
+    method: "POST", redirect: "error", headers: { Authorization: `Bearer ${token}` },
+  });
+  if (response.status !== 204) return false;
+  setApiToken("");
+  return true;
+}
+
 async function promptForToken() {
   if (!promptPromise) {
     promptPromise = Promise.resolve(window.prompt("Enter the Cora API token"))
-      .then((token) => {
-        if (token) setApiToken(token);
+      .then(async (token) => {
+        if (token && !(await startBrowserSession(token))) setApiToken(token);
         return token || "";
       })
       .finally(() => {

@@ -1,14 +1,25 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { degrees, poolZones, radioAlerts, ringLayout } from "../utils/home.js";
+import DeviceRecovery from "../components/DeviceRecovery.vue";
+import { useRecovery } from "../composables/useRecovery.js";
+import "../css/home.css";
+import HomeRing from "../components/HomeRing.vue";
 import HomeIcon from "../components/HomeIcon.vue";
 import HomeControlPanel from "../components/HomeControlPanel.vue";
+import HomeDeviceEditor from "../components/HomeDeviceEditor.vue";
+import HomeCategories from "../components/HomeCategories.vue";
 import menuAside from "../menuAside.js";
 import { useDevicesStore } from "../stores/devices.js";
 import { useNotice } from "../composables/useNotice.js";
-import { describeAll, groupByCategory, setLevel, setPower, setSetpoint } from "../utils/deviceModel.js";
+import { CATEGORY_DEFS, describeAll, groupByCategory, setLevel, setPower, setSetpoint } from "../utils/deviceModel.js";
 
 const devices = useDevicesStore();
 const notice = useNotice();
+const { recovery, now: recoveryTime, refresh } = useRecovery();
+const recoveryDialog = ref(null);
+const editor = ref(null);
+const categories = ref(null);
 
 const activeKey = ref(null);
 const activeDeviceId = ref(null);
@@ -28,17 +39,76 @@ onBeforeUnmount(() => {
   if (clockTimer) clearInterval(clockTimer);
 });
 
-const models = computed(() => describeAll(devices.devices));
-const groups = computed(() => groupByCategory(models.value));
+const models = computed(() => describeAll(devices.devices, devices.homeCategories));
+const groups = computed(() => groupByCategory(models.value, devices.homeCategories, devices.deviceOrders));
+const alerts = computed(() => radioAlerts(models.value, recovery.value, devices.controllers, devices.connected));
+const radioDevices = computed(() => models.value.filter(item =>
+  item.protocol === "zigbee" || (item.protocol === "zwave" && Number(item.raw.radioId) !== devices.controllers.zwave.ownNodeId)
+).sort((a, b) => Number(!!alerts.value[b.id]) - Number(!!alerts.value[a.id])));
+
+function summary(list) {
+  const issues = list.map(item => alerts.value[item.id]).filter(Boolean);
+  const offline = issues.filter(label => /offline/i.test(label)).length;
+  const waiting = issues.length - offline;
+  return [offline && `${offline} offline`, waiting && `${waiting} waiting`].filter(Boolean).join(" · ");
+}
+
+function showRecovery() {
+  menuOpen.value = false;
+  refresh();
+  recoveryDialog.value.showModal();
+}
 
 const activeGroup = computed(
   () => groups.value.find((group) => group.key === activeKey.value) || groups.value[0] || null
 );
 
+const zones = computed(() => {
+  const group = activeGroup.value;
+  if (group?.key !== "pool") return [];
+  const list = poolZones(group.devices);
+  return group.ordered ? list.sort((a, b) => group.devices.indexOf(a.primary) - group.devices.indexOf(b.primary)) : list;
+});
 const activeDevice = computed(() => {
   const list = activeGroup.value?.devices || [];
-  return list.find((item) => item.id === activeDeviceId.value) || list[0] || null;
+  return list.find(item => item.id === activeDeviceId.value) || zones.value.at(-1)?.primary || list[0] || null;
 });
+const zone = computed(() => zones.value.find(item => item.primary === activeDevice.value));
+const pendingLayout = ref(null);
+const savingLayout = computed(() => pendingLayout.value !== null);
+const layout = computed(() => pendingLayout.value ?? devices.homeLayout);
+const deviceDrag = ref(null);
+const otherTargets = computed(() => {
+  const shown = new Set(ringLayout(groups.value, activeGroup.value, layout.value).map(slot => slot.group.key));
+  return [...devices.homeCategories, ...CATEGORY_DEFS].filter(item => !shown.has(item.key));
+});
+
+function moveDevice(item, key) {
+  const destination = [...CATEGORY_DEFS, ...devices.homeCategories].find(group => group.key === key);
+  if (!destination || item.category === key) return;
+  run(async () => {
+    await devices.setDeviceDisplay(item.id, { homeCategory: key });
+    activeKey.value = key;
+    activeDeviceId.value = item.id;
+  }, `${item.name} moved to ${destination.label}`);
+}
+async function saveLayout(next) {
+  if (savingLayout.value) return;
+  pendingLayout.value = next;
+  try {
+    await devices.saveHomeLayout(next);
+    notice.show(next.length ? "Category positions saved" : "Default positions restored", "success");
+  } catch (error) {
+    notice.show(error.message || "Could not save category positions", "error");
+  } finally {
+    pendingLayout.value = null;
+  }
+}
+const unit = ref(localStorage.getItem("cora.temperature") || "°F");
+function changeUnit() {
+  unit.value = unit.value === "°F" ? "°C" : "°F";
+  localStorage.setItem("cora.temperature", unit.value);
+}
 
 // Keep the selection valid while live updates flow in.
 watch(
@@ -48,43 +118,16 @@ watch(
       activeKey.value = null;
       return;
     }
-    if (!list.some((group) => group.key === activeKey.value)) activeKey.value = list[0].key;
+    if (!list.some((group) => group.key === activeKey.value)) {
+      const visible = ringLayout(list, null, layout.value);
+      activeKey.value = visible.some(slot => slot.group === list[0]) ? list[0].key : visible[0].group.key;
+    }
   },
   { immediate: true }
 );
 
-watch(activeGroup, (group) => {
-  const list = group?.devices || [];
-  if (!list.some((item) => item.id === activeDeviceId.value)) {
-    activeDeviceId.value = list[0]?.id || null;
-  }
-});
-
-/* ---------------- radial placement ---------------- */
-
-function spread(from, to, count) {
-  if (count <= 0) return [];
-  if (count === 1) return [(from + to) / 2];
-  const stepSize = (to - from) / (count - 1);
-  return Array.from({ length: count }, (_, i) => from + stepSize * i);
-}
-
-const ringItems = computed(() => {
-  const list = groups.value.slice(0, 8);
-  const leftCount = Math.ceil(list.length / 2);
-  const left = spread(142, 218, leftCount);
-  const right = spread(-38, 38, list.length - leftCount);
-  let li = 0;
-  let ri = 0;
-  return list.map((group, index) => {
-    const angle = index % 2 === 0 ? left[li++] : right[ri++];
-    const rad = (angle * Math.PI) / 180;
-    return {
-      ...group,
-      x: 50 + 41 * Math.cos(rad),
-      y: 50 + 38 * Math.sin(rad),
-    };
-  });
+watch(activeGroup, group => {
+  if (!group?.devices.some(item => item.id === activeDeviceId.value)) activeDeviceId.value = activeDevice.value?.id ?? null;
 });
 
 /* ---------------- header / footer ---------------- */
@@ -93,6 +136,7 @@ const clock = computed(() =>
   now.value.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
 );
 
+const hasSolar = computed(() => groups.value.some(group => group.key === "solar"));
 const totalPower = computed(() => {
   const solar = groups.value.find((group) => group.key === "solar");
   const source = solar ? solar.devices : models.value;
@@ -100,7 +144,7 @@ const totalPower = computed(() => {
     const metric = (device.metrics || []).find((item) => item.unit === "W");
     return sum + (typeof metric?.value === "number" ? metric.value : 0);
   }, 0);
-  if (!watts) return null;
+  if (!source.some(device => device.metrics?.some(item => item.unit === "W"))) return null;
   return watts >= 1000 ? `${(watts / 1000).toFixed(1)} kW` : `${Math.round(watts)} W`;
 });
 
@@ -126,6 +170,16 @@ function selectGroup(key) {
   activeDeviceId.value = null;
 }
 
+function edited(id) {
+  const item = models.value.find(model => model.id === id);
+  if (!item) return;
+  // Names can change the inferred category, so follow the edited device.
+  activeKey.value = item.category;
+  activeDeviceId.value = id;
+  menuOpen.value = false;
+  notice.show("Device updated", "success");
+}
+
 function toggleDevice(model) {
   if (!model?.power) return;
   const next = !model.power.on;
@@ -137,8 +191,13 @@ function adjust(direction) {
   if (!device) return;
   if (device.setpoint) {
     const { value, min, max, step } = device.setpoint;
-    const next = Math.min(max, Math.max(min, value + direction * (step || 0.5)));
-    run(() => setSetpoint(devices, device, next), `${device.name} set to ${next}${device.setpoint.unit}`);
+    const next = value + direction * step;
+    if (next < min || next > max) {
+      notice.show("That setting is outside the device’s temperature range.", "warning");
+      return;
+    }
+    const display = degrees({ ...device.setpoint, value: next }, unit.value);
+    run(() => setSetpoint(devices, device, next), `${device.name} set to ${Number(display.toFixed(1))}${unit.value}`);
     return;
   }
   if (device.level) {
@@ -167,163 +226,107 @@ function toggleGroup() {
   }, `${group.label} ${next ? "on" : "off"}`);
 }
 
-function groupSummary(group) {
-  const powered = group.devices.filter((device) => device.power);
-  if (powered.length) {
-    const on = powered.filter((device) => device.power.on).length;
-    return on ? `${on} on` : "All off";
-  }
-  return `${group.devices.length} device${group.devices.length === 1 ? "" : "s"}`;
-}
 </script>
 
 <template>
-  <div class="relative flex h-full min-h-[100dvh] flex-col overflow-hidden bg-slate-950 text-white select-none">
-    <!-- ambient background -->
-    <div class="pointer-events-none absolute inset-0">
-      <div class="absolute inset-0 bg-gradient-to-b from-slate-900 via-slate-900 to-slate-950" />
-      <div class="absolute inset-x-0 top-0 h-2/3 bg-gradient-to-b from-sky-900/50 to-transparent" />
-      <div class="absolute -left-24 bottom-0 h-80 w-80 rounded-full bg-cyan-500/20 blur-3xl" />
-      <div class="absolute -right-24 bottom-10 h-80 w-80 rounded-full bg-amber-500/15 blur-3xl" />
-      <div class="absolute left-1/2 top-1/3 h-96 w-96 -translate-x-1/2 rounded-full bg-sky-400/10 blur-3xl" />
-    </div>
-
-    <!-- top bar -->
-    <div class="relative z-20 flex shrink-0 items-center justify-between px-5 py-2.5">
-      <div class="text-xl font-light tracking-[0.35em] text-white lg:text-2xl">CORA</div>
-      <div class="flex items-center gap-3 text-sm text-white/80">
-        <HomeIcon name="wifi" :size="20" :class="devices.connected ? 'text-white' : 'text-white/40'" />
-        <span class="tabular-nums">{{ clock }}</span>
-        <button
-          type="button"
-          class="grid h-9 w-9 place-items-center rounded-full border border-white/20 bg-white/5 transition hover:bg-white/15"
-          aria-label="Open menu"
-          @click="menuOpen = !menuOpen"
-        >
-          <HomeIcon name="chip" :size="18" />
+  <div class="cora-home" @keydown.esc="menuOpen = false">
+    <div class="home-screen">
+      <header>
+        <button class="brand" aria-label="Open menu" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">CORA</button>
+        <button class="clock" aria-label="Open menu and settings" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">
+          <HomeIcon name="wifi" :style="{opacity: devices.connected ? 1 : .45}" />{{ clock }}
         </button>
+      </header>
+
+      <div v-if="groups.length" class="home-stage">
+        <div class="orbit" aria-hidden="true"></div>
+        <HomeRing :groups="groups" :selected="activeGroup" :layout="layout" :saving="savingLayout || !!deviceDrag"
+          :device-target="deviceDrag?.target"
+          :summary="summary" @move="saveLayout" @select="selectGroup" />
+        <HomeControlPanel :group="activeGroup" :device="activeDevice" :busy="busy"
+          :zones="zones" :zone="zone" :unit="unit" @change-unit="changeUnit"
+          :alerts="alerts" @recovery="showRecovery" @edit="editor.open($event)"
+          @drag-device="deviceDrag = $event" @move-device="moveDevice"
+          @select-device="activeDeviceId = $event" @toggle="toggleDevice" @adjust="adjust">
+          <template #destinations>
+            <div class="device-targets">
+              <strong>Drop on a category</strong>
+              <div>
+                <span v-for="item in otherTargets" :key="item.key" :data-device-target="item.key"
+                  :class="{highlighted: deviceDrag?.target === item.key}">
+                  <HomeIcon :name="item.icon" :size="18" /><span>{{ item.label }}</span>
+                </span>
+              </div>
+            </div>
+          </template>
+          <template #recovery>
+            <DeviceRecovery :key="activeDevice.id" :device="activeDevice.raw" :compact="alerts[activeDevice.id]"
+              :info="recovery?.[activeDevice.id]" :loading="!recovery" :now="recoveryTime" :busy="busy" @refresh="refresh" />
+          </template>
+        </HomeControlPanel>
       </div>
-    </div>
-
-    <!-- settings launcher -->
-    <div v-if="menuOpen" class="absolute inset-0 z-30" @click="menuOpen = false">
-      <div
-        class="absolute right-4 top-14 w-52 overflow-hidden rounded-2xl border border-white/20 bg-slate-900/95 backdrop-blur-xl shadow-2xl"
-        @click.stop
-      >
-        <RouterLink
-          v-for="item in navLinks"
-          :key="item.to"
-          :to="item.to"
-          class="flex items-center gap-3 px-4 py-3 text-sm text-white/85 transition hover:bg-white/10"
-          @click="menuOpen = false"
-        >
-          <span>{{ item.icon }}</span>
-          <span>{{ item.label }}</span>
-        </RouterLink>
+      <div v-else class="lens home-empty">
+        <p>{{ devices.connected ? "No devices discovered yet" : "Connecting to Cora…" }}</p>
+        <RouterLink class="glass" to="/devices">Manage devices</RouterLink>
       </div>
-    </div>
 
-    <!-- radial stage (large screens) -->
-    <div class="relative z-10 mx-auto hidden w-full max-w-5xl flex-1 min-h-0 md:block">
-      <svg class="pointer-events-none absolute inset-0 h-full w-full" viewBox="0 0 100 100" preserveAspectRatio="none">
-        <ellipse cx="50" cy="50" rx="41" ry="38" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="0.2" />
-      </svg>
-
-      <button
-        v-for="group in ringItems"
-        :key="group.key"
-        type="button"
-        class="absolute flex w-[19%] min-w-[118px] -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center gap-0.5 rounded-[50%] border px-3 py-4 backdrop-blur-md transition lg:gap-1 lg:py-5"
-        :class="
-          group.key === activeGroup?.key
-            ? 'border-cyan-300/80 bg-cyan-400/20 shadow-[0_0_35px_rgba(34,211,238,0.45)]'
-            : 'border-white/20 bg-white/10 hover:bg-white/20'
-        "
-        :style="{ left: `${group.x}%`, top: `${group.y}%` }"
-        @click="selectGroup(group.key)"
-      >
-        <HomeIcon :name="group.icon" :size="26" />
-        <span class="text-[13px] font-medium leading-tight lg:text-sm">{{ group.label }}</span>
-        <span class="text-[11px] leading-tight text-white/60">{{ groupSummary(group) }}</span>
-      </button>
-
-      <div class="absolute left-1/2 top-1/2 h-[74%] w-[44%] min-w-[300px] -translate-x-1/2 -translate-y-1/2">
-        <HomeControlPanel
-          :group="activeGroup"
-          :device="activeDevice"
-          :busy="busy"
-          shape="ellipse"
-          @select-device="activeDeviceId = $event"
-          @toggle="toggleDevice"
-          @adjust="adjust"
-        />
-      </div>
-    </div>
-
-    <!-- compact stage (small screens) -->
-    <div class="relative z-10 flex-1 min-h-0 space-y-3 overflow-y-auto px-4 pb-3 md:hidden">
-      <div class="grid grid-cols-3 gap-2">
-        <button
-          v-for="group in groups"
-          :key="group.key"
-          type="button"
-          class="flex flex-col items-center gap-1 rounded-2xl border px-2 py-3 text-center transition"
-          :class="
-            group.key === activeGroup?.key
-              ? 'border-cyan-300/80 bg-cyan-400/20'
-              : 'border-white/20 bg-white/10'
-          "
-          @click="selectGroup(group.key)"
-        >
-          <HomeIcon :name="group.icon" :size="22" />
-          <span class="text-xs">{{ group.label }}</span>
+      <footer>
+        <button @click="menuOpen = true">
+          <HomeIcon name="solar" />
+          {{ totalPower ? (hasSolar ? "Solar " : "Power ") + totalPower : "No power metering" }}
         </button>
-      </div>
-      <HomeControlPanel
-        :group="activeGroup"
-        :device="activeDevice"
-        :busy="busy"
-        shape="card"
-        @select-device="activeDeviceId = $event"
-        @toggle="toggleDevice"
-        @adjust="adjust"
-      />
-    </div>
-
-    <div v-if="!groups.length" class="relative z-10 px-6 pb-6 text-center text-sm text-white/60">
-      No devices have been discovered yet. Pair a device from the
-      <RouterLink to="/devices" class="underline">Devices</RouterLink> page to get started.
-    </div>
-
-    <!-- bottom bar -->
-    <div
-      class="relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-white/10 px-5 py-2.5 text-sm"
-    >
-      <div class="flex items-center gap-4 text-white/80">
-        <span class="flex items-center gap-2">
-          <HomeIcon name="solar" :size="20" />
-          {{ totalPower ? `Power ${totalPower}` : "No power metering" }}
+        <button v-if="summary(radioDevices)" class="recovery-summary" @click="showRecovery">
+          <HomeIcon name="refresh" />{{ summary(radioDevices) }}
+        </button>
+        <span><i class="signal" :class="{ down: !devices.connected }"></i>
+          {{ devices.connected ? "Home connected" : "Reconnecting…" }}
         </span>
-        <span class="hidden items-center gap-2 sm:flex">
-          <HomeIcon name="power" :size="18" />
-          {{ activeCount }} active
-        </span>
-        <button
-          v-if="activeGroup?.devices.some((device) => device.power)"
-          type="button"
-          class="rounded-full border border-white/20 px-3 py-1 transition hover:bg-white/10 disabled:opacity-40"
-          :disabled="busy"
-          @click="toggleGroup"
-        >
-          Toggle all {{ activeGroup.label }}
-        </button>
+      </footer>
+    </div>
+    <HomeDeviceEditor ref="editor" @saved="edited" @create-category="categories.open(true)" />
+    <HomeCategories ref="categories" @created="editor.selectCategory($event)" />
+    <dialog ref="recoveryDialog" class="radio-dialog dark" aria-labelledby="recovery-heading"
+      @click.self="recoveryDialog.close()">
+      <div>
+        <header>
+          <h2 id="recovery-heading">Device recovery</h2>
+          <button autofocus @click="recoveryDialog.close()">Close ×</button>
+        </header>
+        <article v-for="item in radioDevices" :key="item.id">
+          <div class="flex items-center gap-2">
+            <HomeIcon :name="item.icon" class="shrink-0 text-cyan-200" />
+            <h3>{{ item.name }} <span v-if="alerts[item.id]">· {{ alerts[item.id] }}</span></h3>
+            <button class="home-edit" :aria-label="'Edit ' + item.name" title="Edit device" @click="editor.open(item)"><HomeIcon name="edit" /></button>
+          </div>
+          <p>{{ item.protocol === "zigbee" ? "Zigbee" : "Z-Wave · Node " + item.raw.radioId }} · {{ item.raw.model || item.raw.radioId }}</p>
+          <DeviceRecovery :device="item.raw" :info="recovery?.[item.id]" :loading="!recovery"
+            :now="recoveryTime" :busy="busy" @refresh="refresh" />
+        </article>
       </div>
-      <div class="flex items-center gap-2 text-white/80">
-        <span class="h-2 w-2 rounded-full" :class="devices.connected ? 'bg-emerald-400' : 'bg-red-400'" />
-        {{ devices.connected ? "Home connected" : "Reconnecting…" }}
-      </div>
+    </dialog>
+    <div v-if="menuOpen" class="home-overlay" @click.self="menuOpen = false">
+      <nav aria-label="Home menu">
+        <button class="close-menu" @click="menuOpen = false">Close ×</button>
+        <strong>CORA</strong>
+        <button v-if="activeDevice" @click="editor.open(activeDevice)">Edit device</button>
+        <button @click="menuOpen = false; categories.open()">Home categories</button>
+        <button v-if="layout.length" :disabled="savingLayout" @click="menuOpen = false; saveLayout([])">Reset category positions</button>
+        <button v-if="radioDevices.length" @click="showRecovery">Device recovery</button>
+        <RouterLink v-for="item in navLinks" :key="item.to" :to="item.to">{{ item.label }}</RouterLink>
+        <button @click="changeUnit">Temperature · {{ unit }}</button>
+        <hr>
+        <p>{{ activeCount }} active</p>
+        <button v-for="group in groups" :key="group.key" :aria-pressed="group === activeGroup"
+          @click="selectGroup(group.key); menuOpen = false"><HomeIcon :name="group.icon" class="inline-block mr-2" />{{ group.label }} · {{ group.devices.length }}</button>
+        <template v-if="activeGroup">
+          <hr>
+          <p>{{ activeGroup.label }}</p>
+          <button v-if="activeGroup.devices.some(item => item.power)" :disabled="busy"
+            @click="toggleGroup(); menuOpen = false">Toggle all {{ activeGroup.label }}</button>
+          <button v-for="item in activeGroup.devices" :key="item.id" :aria-pressed="item === activeDevice"
+            @click="activeDeviceId = item.id; menuOpen = false"><HomeIcon :name="item.icon" class="inline-block mr-2" />{{ item.name }}</button>
+        </template>
+      </nav>
     </div>
   </div>
 </template>
-

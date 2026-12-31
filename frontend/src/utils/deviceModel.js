@@ -21,6 +21,11 @@ export const CATEGORY_DEFS = [
 ];
 
 export const CATEGORY_MAP = Object.fromEntries(CATEGORY_DEFS.map((entry) => [entry.key, entry]));
+export const DEVICE_ICONS = {
+  light: "Light", outlet: "Outlet", switch: "Switch", remote: "Remote", sensor: "Sensor", thermostat: "Thermostat",
+  fan: "Fan", tv: "TV", lock: "Lock", door: "Door", pool: "Pool", water: "Water",
+  jets: "Jets", solar: "Solar panel", sun: "Sun", power: "Power", wifi: "Wi-Fi", chip: "Device",
+};
 
 const NAME_RULES = [
   ["pool", /pool|spa\b|hot ?tub|jacuzzi|jets|heater/i],
@@ -104,6 +109,8 @@ function describeZigbee(device) {
   const brightness = toNumber(state.brightness);
   const setpoint = toNumber(state.occupied_heating_setpoint ?? state.current_heating_setpoint);
   const temperature = toNumber(state.local_temperature ?? state.temperature);
+  const heating = device.exposes?.flatMap(item => item.features || [item])
+    .find(item => item.property === "occupied_heating_setpoint");
 
   if (toNumber(state.power) != null) metrics.push({ label: "Power", value: toNumber(state.power), unit: "W" });
   if (toNumber(state.energy) != null) metrics.push({ label: "Energy", value: toNumber(state.energy), unit: "kWh" });
@@ -118,10 +125,17 @@ function describeZigbee(device) {
     setpoint:
       setpoint == null
         ? null
-        : { value: setpoint, min: 5, max: 35, step: 0.5, unit: "°C" },
+        : {
+            value: setpoint,
+            min: heating?.value_min ?? 5,
+            max: heating?.value_max ?? 35,
+            step: heating?.value_step || 0.5,
+            unit: "°C",
+          },
     temperature: temperature == null ? null : { value: temperature, unit: "°C" },
     metrics,
-    online: state.availability ? state.availability !== "offline" : null,
+    online: device.availability === "online" ? true : device.availability === "offline" ? false :
+      device.availability ? null : state.availability ? state.availability !== "offline" : null,
   };
 }
 
@@ -132,7 +146,7 @@ function describeZwave(device) {
   const setpointEntry = findZwave(device, (entry) => isSetpoint(entry) && entry.metadata?.writeable);
   const tempEntry = findZwave(
     device,
-    (entry) => /air temperature/i.test(entry.propertyKeyName || entry.metadata?.label || "")
+    (entry) => /(?:air|water) temperature/i.test(entry.propertyKeyName || entry.metadata?.label || "")
   );
 
   for (const entry of zwaveEntries(device)) {
@@ -157,8 +171,8 @@ function describeZwave(device) {
       setpointEntry && toNumber(setpointEntry.value) != null
         ? {
             value: toNumber(setpointEntry.value),
-            min: toNumber(setpointEntry.metadata?.min) ?? 5,
-            max: toNumber(setpointEntry.metadata?.max) ?? 40,
+            min: setpointEntry.metadata?.min ?? (/F$/i.test(setpointEntry.metadata?.unit) ? 41 : 5),
+            max: setpointEntry.metadata?.max ?? (/F$/i.test(setpointEntry.metadata?.unit) ? 104 : 40),
             step: 1,
             unit: setpointEntry.metadata?.unit || "°C",
           }
@@ -210,7 +224,7 @@ export function categorizeDevice(device, traits) {
 /**
  * Convert a raw store device into a UI friendly model.
  */
-export function describeDevice(device) {
+export function describeDevice(device, custom = []) {
   if (!device) return null;
   const traits =
     device.protocol === "zigbee"
@@ -219,33 +233,50 @@ export function describeDevice(device) {
         ? describeZwave(device)
         : describeGeneric(device);
 
+  const override = custom.find(item => item.key === device.homeCategory);
+  const category = override?.key ?? (Object.hasOwn(CATEGORY_MAP, device.homeCategory)
+    ? device.homeCategory : categorizeDevice(device, traits));
   return {
     id: device.id,
     protocol: device.protocol,
-    name: titleize(device.name || device.alias || device.discoveredName || device.radioId || device.id),
+    name: device.alias || titleize(device.name || device.discoveredName || device.radioId || device.id),
     raw: device,
-    category: categorizeDevice(device, traits),
+    category,
+    icon: Object.hasOwn(DEVICE_ICONS, device.homeIcon) ? device.homeIcon : (override || CATEGORY_MAP[category]).icon,
     lastUpdated: device._lastUpdated || null,
     ...traits,
   };
 }
 
-export function describeAll(devices) {
+export function describeAll(devices, custom = []) {
   return Object.values(devices || {})
-    .map((device) => describeDevice(device))
+    .map((device) => describeDevice(device, custom))
     .filter(Boolean);
 }
 
-export function groupByCategory(models) {
+export function moveDeviceTo(devices, source, destination) {
+  const ids = devices.map(item => item.id);
+  const from = ids.indexOf(source);
+  const to = ids.indexOf(destination);
+  if (from < 0 || to < 0 || from === to) return null;
+  ids.splice(from, 1);
+  ids.splice(to, 0, source);
+  return ids;
+}
+
+export function groupByCategory(models, custom = [], orders = {}) {
   const groups = new Map();
   for (const model of models) {
     if (!groups.has(model.category)) groups.set(model.category, []);
     groups.get(model.category).push(model);
   }
-  return CATEGORY_DEFS.filter((def) => groups.has(def.key)).map((def) => ({
-    ...def,
-    devices: groups.get(def.key).sort((a, b) => a.name.localeCompare(b.name)),
-  }));
+  return [...CATEGORY_DEFS, ...custom].filter((def) => groups.has(def.key)).map((def) => {
+    const order = orders[def.key] || [];
+    const rank = new Map(order.map((id, index) => [id, index]));
+    const devices = groups.get(def.key).sort((a, b) =>
+      (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length) || a.name.localeCompare(b.name));
+    return { ...def, devices, ordered: order.length > 0 };
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -305,7 +336,7 @@ export function setLevel(store, model, percent) {
 
 export function setSetpoint(store, model, value) {
   const device = model.raw;
-  const rounded = Math.round(value * 2) / 2;
+  const rounded = Number(value.toFixed(4));
   switch (model.protocol) {
     case "zigbee":
       return store.sendZigbeeCommand(model.id, { occupied_heating_setpoint: rounded });
@@ -332,4 +363,3 @@ export function formatMetric(metric) {
   }
   return String(metric.value);
 }
-

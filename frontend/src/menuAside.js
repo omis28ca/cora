@@ -4,4 +4,5 @@ export default [
   { to: "/devices", label: "Devices", icon: "💡" },
   { to: "/rules", label: "Rules", icon: "⚡" },
   { to: "/events", label: "Events", icon: "🕒" },
+  { to: "/settings", label: "Settings", icon: "⚙️" },
 ];

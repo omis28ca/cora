@@ -675,6 +675,62 @@ test("REST routes dispatch normalized direct commands", async () => {
     assert.equal(aliasWrites.length, 1);
     assert.deepEqual(aliasWrites[0], { deviceId: "zigbee:0x123", alias: "Desk Lamp" });
     assert.equal(getDevice("zigbee:0x123").name, "Desk Lamp");
+    const display = body => fetch(`http://127.0.0.1:${address.port}/api/devices/zigbee%3A0x123/display`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    assert.equal((await display({ alias: "Bad", homeIcon: "unknown" })).status, 400);
+    assert.equal((await display({ alias: "Bad", homeCategory: "unknown" })).status, 400);
+    assert.equal(aliasWrites.length, 1);
+    const appearance = await display({ alias: "Desk Lamp", homeCategory: "lights", homeIcon: "switch" });
+    assert.equal(appearance.status, 200);
+    assert.equal((await appearance.json()).device.homeIcon, "switch");
+    assert.equal(getDevice("zigbee:0x123").homeCategory, "lights");
+
+    const categories = (body, key = "") => fetch(`http://127.0.0.1:${address.port}/api/home/categories${key ? "/" + key : ""}`, {
+      method: !body ? "DELETE" : key ? "PUT" : "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    assert.equal((await categories({ label: "Lights", icon: "remote" })).status, 409);
+    assert.equal((await categories({ label: "Office", icon: "invalid" })).status, 400);
+    const { category } = await (await categories({ label: " Office ", icon: "remote" })).json();
+    assert.equal(category.label, "Office");
+    const writesBeforeMove = aliasWrites.length;
+    const commandsBeforeMove = calls.length;
+    const order = (key, ids) => fetch(`http://127.0.0.1:${address.port}/api/home/categories/${key}/order`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids }),
+    });
+    assert.equal((await order("missing", [])).status, 404);
+    assert.equal((await order("lights", ["zigbee:0x123", "zigbee:0x123"])).status, 400);
+    assert.equal((await order("lights", ["missing"])).status, 400);
+    assert.equal((await order(category.key, ["zigbee:0x123"])).status, 400);
+    const move = await display({ homeCategory: category.key });
+    assert.equal(move.status, 200);
+    const moved = (await move.json()).device;
+    assert.equal(moved.homeCategory, category.key);
+    assert.equal((await order(category.key, [moved.id])).status, 200);
+    assert.equal((await order(category.key, [])).status, 200);
+    assert.equal(moved.alias, "Desk Lamp");
+    assert.equal(moved.homeIcon, "switch");
+    assert.equal(aliasWrites.length, writesBeforeMove);
+    assert.equal(calls.length, commandsBeforeMove);
+    assert.equal((await display({ homeCategory: "missing" })).status, 400);
+    assert.equal(getDevice("zigbee:0x123").homeCategory, category.key);
+    const saveLayout = homeLayout => fetch(`http://127.0.0.1:${address.port}/api/home/layout`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ homeLayout }),
+    });
+    assert.equal((await saveLayout(["lights"])).status, 400);
+    assert.equal((await saveLayout(["lights", "lights", null, null, null, null])).status, 400);
+    assert.equal((await saveLayout(["unknown", null, null, null, null, null])).status, 400);
+    const positions = [category.key, null, "lights", null, null, null];
+    assert.deepEqual((await (await saveLayout(positions)).json()).homeLayout, positions);
+    assert.equal((await saveLayout([])).status, 200);
+    assert.equal((await categories({ label: "office", icon: "chip" })).status, 409);
+    assert.equal((await display({ alias: "Desk Lamp", homeCategory: category.key })).status, 200);
+    assert.equal((await categories({ label: "Study", icon: "door" }, category.key)).status, 200);
+    assert.equal(getDevice("zigbee:0x123").homeCategory, category.key);
+    assert.equal((await categories(undefined, category.key)).status, 409);
+    await display({ alias: "Desk Lamp", homeCategory: "lights" });
+    assert.equal((await categories(undefined, category.key)).status, 200);
 
     const matterCommand = await fetch(
       `http://127.0.0.1:${address.port}/api/devices/matter/${encodeURIComponent("matter:lamp-1")}/command`,

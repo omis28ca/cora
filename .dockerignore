@@ -7,4 +7,5 @@ server/data
 *.log
 .env
 **/.env
+**/.env.*.tmp
 

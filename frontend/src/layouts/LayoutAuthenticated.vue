@@ -23,9 +23,9 @@ onMounted(() => {
   <div class="flex flex-col" :class="immersive ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'">
     <NoticeStack />
     <NavBar v-if="!immersive" />
-    <div class="flex flex-1 min-h-0">
+    <div class="flex flex-col md:flex-row flex-1 min-h-0 min-w-0">
       <AsideMenu v-if="!immersive" />
-      <main class="flex-1 min-h-0" :class="immersive ? 'overflow-hidden' : 'p-6 overflow-y-auto'">
+      <main class="flex-1 min-h-0 min-w-0" :class="immersive ? 'overflow-hidden' : 'p-2 sm:p-6 overflow-y-auto'">
         <slot />
       </main>
     </div>

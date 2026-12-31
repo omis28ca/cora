@@ -7,7 +7,9 @@ import http from "http";
 
 import { extractBearerToken, originAllowed, tokenMatches } from "./auth.js";
 import { loadConfig } from "./config.js";
-import { configureDevicePersistence, getSnapshot, hydrateSnapshot } from "./devices/store.js";
+import { configureDevicePersistence, getSnapshot, hydrateSnapshot, onDeviceEvent } from "./devices/store.js";
+import { createPush } from "./push.js";
+import { createPhoneLogin } from "./phone-login.js";
 import { configureProtocols, startProtocols, stopProtocols } from "./protocols/index.js";
 import { startRulesEngine } from "./rules/engine.js";
 import { configureRulesPath, configureRulesRepository, readRulesFileForMigration } from "./rules/store.js";
@@ -22,7 +24,7 @@ import dashboardsRouter from "./routes/dashboards.js";
 import { createSqlitePersistence } from "./persistence/sqlite.js";
 import { setPersistence } from "./persistence/index.js";
 
-export function createApp(config) {
+export function createApp(config, push, phones) {
   const app = express();
   app.disable("x-powered-by");
   app.use((req, res, next) => {
@@ -50,11 +52,17 @@ export function createApp(config) {
     const ready = Object.values(controllers).every(({ status }) => status === "ready" || status === "disabled");
     res.status(ready ? 200 : 503).json({ ok: ready, controllers });
   });
+  phones?.register(app);
   app.use("/api", (req, res, next) => {
     const token = extractBearerToken(req.headers.authorization);
-    if (!tokenMatches(token, config.apiToken)) return res.status(401).json({ error: "Authentication required" });
+    req.phone = phones?.authenticate(req);
+    if (!tokenMatches(token, config.apiToken) && !req.phone) {
+      return res.status(401).json({ error: "Authentication required" });
+    }
     next();
   });
+  phones?.registerAccess(app);
+  if (push) app.use("/api/push", push.router);
   app.use("/api", devicesRouter);
   app.use("/api", controllersRouter);
   app.use("/api", rulesRouter);
@@ -118,9 +126,12 @@ export async function main() {
 
   configureProtocols(config);
 
-  const app = createApp(config);
+  const push = createPush(persistence.push);
+  const stopPush = onDeviceEvent(push.notify);
+  const phones = createPhoneLogin(config.apiToken, persistence.phoneSessions, push);
+  const app = createApp(config, push, phones);
   const server = http.createServer(app);
-  const wss = attachWebSocket(server, config);
+  const wss = attachWebSocket(server, config, phones);
   const stopRules = startRulesEngine();
 
   await new Promise((resolve, reject) => {
@@ -142,6 +153,8 @@ export async function main() {
     shuttingDown = true;
     console.log("[server] shutting down");
     stopRules();
+    stopPush();
+    push.close();
     await stopProtocols();
     await protocolStartup;
     for (const client of wss.clients) client.terminate();
@@ -156,7 +169,9 @@ export async function main() {
   return { app, server, shutdown };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+// PM2's fork wrapper imports the entry module and keeps its own argv[1].
+const entry = process.env.pm_exec_path || process.argv[1];
+const isMain = entry && path.resolve(entry) === fileURLToPath(import.meta.url);
 if (isMain) {
   main().catch((error) => {
     console.error("[server] startup failed:", error);

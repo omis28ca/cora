@@ -5,6 +5,28 @@ import { getProtocol } from "../protocols/index.js";
 const router = Router();
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res)).catch(next);
 
+router.get("/controllers/recovery", (req, res) => {
+  res.set("Cache-Control", "no-store").json({
+    now: Date.now(),
+    devices: {
+      ...getProtocol("zigbee").recovery?.status(),
+      ...getProtocol("zwave").recovery?.status(),
+    },
+  });
+});
+
+for (const protocol of ["zigbee", "zwave"]) {
+  router.post(
+    `/controllers/${protocol}/devices/:deviceId/retry`,
+    asyncRoute(async (req, res) => {
+      const recovery = getProtocol(protocol).recovery;
+      if (!recovery) return res.status(503).json({ error: "Controller is not ready" });
+      const id = req.params.deviceId.replace(new RegExp(`^${protocol}:`, "i"), "").toLowerCase();
+      res.json(await recovery.retryNow(`${protocol}:${id}`));
+    })
+  );
+}
+
 router.post(
   "/controllers/zigbee/permit-join",
   asyncRoute(async (req, res) => {
